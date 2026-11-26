@@ -110,7 +110,6 @@ export function XtrasStaff() {
                 <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">Name</th>
                 <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">Phone</th>
                 <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">Cohort</th>
-                <th className="text-center px-4 py-3 text-xs font-semibold text-gray-600">Status</th>
                 <th className="text-center px-4 py-3 text-xs font-semibold text-gray-600">Total Jobs</th>
                 <th className="text-center px-4 py-3 text-xs font-semibold text-gray-600">Completed</th>
                 <th className="text-center px-4 py-3 text-xs font-semibold text-gray-600">Upcoming</th>
@@ -118,17 +117,10 @@ export function XtrasStaff() {
             </thead>
             <tbody className="divide-y divide-gray-100">
               {filtered.map(s => (
-                <tr key={s.id} className={`hover:bg-gray-50 ${(s as any).employment_status === 'Blacklisted' ? 'bg-red-50/40' : ''}`}>
+                <tr key={s.id} className="hover:bg-gray-50">
                   <td className="px-4 py-3 font-medium text-gray-900">{s.name}</td>
                   <td className="px-4 py-3 text-gray-700">{s.phone}</td>
                   <td className="px-4 py-3 text-gray-500 text-xs">{s.cohort_label ?? 'N/A'}</td>
-                  <td className="px-4 py-3 text-center">
-                    {(s as any).employment_status === 'Blacklisted' ? (
-                      <span className="text-xs bg-red-100 text-red-700 px-2 py-0.5 rounded-full font-medium">Blacklisted</span>
-                    ) : (
-                      <span className="text-xs bg-green-100 text-green-700 px-2 py-0.5 rounded-full font-medium">Employed</span>
-                    )}
-                  </td>
                   <td className="px-4 py-3 text-center font-semibold text-gray-900">{s.totalBookings}</td>
                   <td className="px-4 py-3 text-center text-emerald-700 font-semibold">{s.completedBookings}</td>
                   <td className="px-4 py-3 text-center text-blue-700 font-semibold">{s.upcomingBookings}</td>
