@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import { useState, useEffect } from 'react'
 import { Loader2, Search } from 'lucide-react'
 import { useToast } from '../contexts/ToastContext'
 import { xtrasService } from '../services/xtrasService'
@@ -24,17 +24,27 @@ export function XtrasStaff() {
   const load = async () => {
     setLoading(true)
     try {
-      // Get all staff (including blacklisted for full picture)
+      // Get all bookings first
+      const result = await xtrasService.getBookings()
+      const bookings = result.success ? (result.data ?? []) : []
+
+      // Extract unique staff IDs that have actually been assigned to Xtras bookings
+      const xtrasStaffIds = new Set<string>()
+      bookings.forEach(b => (b.staff_ids ?? []).forEach((id: string) => xtrasStaffIds.add(id)))
+
+      if (xtrasStaffIds.size === 0) {
+        setStaff([])
+        return
+      }
+
+      // Fetch only those staff members
       const { data: staffData, error: staffError } = await supabase
         .from('newstaff_members')
         .select('id, name, phone, cohort_label, employment_status')
+        .in('id', Array.from(xtrasStaffIds))
         .order('name')
 
       if (staffError) throw staffError
-
-      // Get all bookings to compute per-staff stats
-      const result = await xtrasService.getBookings()
-      const bookings = result.success ? (result.data ?? []) : []
 
       const today = new Date().toISOString().slice(0, 10)
 
@@ -70,7 +80,7 @@ export function XtrasStaff() {
     <div className="p-4 sm:p-6 space-y-4">
       {/* Header */}
       <div className="flex items-center justify-between gap-3 flex-wrap">
-        <p className="text-sm text-gray-500">{staff.length} staff members</p>
+        <p className="text-sm text-gray-500">{staff.length} staff assigned to Xtras</p>
         <div className="relative">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
           <input
@@ -90,7 +100,7 @@ export function XtrasStaff() {
         </div>
       ) : filtered.length === 0 ? (
         <div className="text-center py-16 text-gray-400 text-sm">
-          {search ? 'No staff match your search.' : 'No staff found.'}
+          {search ? 'No staff match your search.' : 'No staff have been assigned to any Xtras bookings yet.'}
         </div>
       ) : (
         <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
