@@ -45,6 +45,9 @@ export function XtrasDispatchBoard() {
   const [updating, setUpdating] = useState(false)
   const [bookingModalOpen, setBookingModalOpen] = useState(false)
   const [_submitting, setSubmitting] = useState(false)
+  const [ratingValue, setRatingValue] = useState<number>(0)
+  const [ratingNotes, setRatingNotes] = useState('')
+  const [savingRating, setSavingRating] = useState(false)
 
   const { showToast } = useToast()
   const { staff, user } = useAuth()
@@ -200,6 +203,21 @@ export function XtrasDispatchBoard() {
     }
   }
 
+  const handleSaveRating = async () => {
+    if (!selectedBooking || ratingValue === 0) return
+    setSavingRating(true)
+    try {
+      const result = await xtrasService.updateBookingRating(selectedBooking.id, ratingValue, ratingNotes || null)
+      if (!result.success) { showToast(result.error ?? 'Failed to save rating', 'error'); return }
+      showToast('Rating saved', 'success')
+      loadBookings()
+    } catch {
+      showToast('Failed to save rating', 'error')
+    } finally {
+      setSavingRating(false)
+    }
+  }
+
   const filtered = activeTab === 'all' ? bookings : bookings.filter(b => b.status === activeTab)
 
   return (
@@ -258,6 +276,7 @@ export function XtrasDispatchBoard() {
                 <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">Time</th>
                 <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">Staff</th>
                 <th className="text-center px-4 py-3 text-xs font-semibold text-gray-600">Status</th>
+                <th className="text-center px-4 py-3 text-xs font-semibold text-gray-600">Rating</th>
                 <th className="text-right px-4 py-3 text-xs font-semibold text-gray-600">Price</th>
                 <th className="px-4 py-3" />
               </tr>
@@ -282,12 +301,17 @@ export function XtrasDispatchBoard() {
                       {b.status}
                     </span>
                   </td>
+                  <td className="px-4 py-3 text-center text-sm">
+                    {(b as any).client_rating
+                      ? <span className="text-yellow-400">{'★'.repeat((b as any).client_rating)}{'☆'.repeat(5 - (b as any).client_rating)}</span>
+                      : <span className="text-gray-300 text-xs">No rating</span>}
+                  </td>
                   <td className="px-4 py-3 text-right font-medium text-gray-900">
                     {(b as any).price != null ? `KES ${Number((b as any).price).toLocaleString()}` : 'N/A'}
                   </td>
                   <td className="px-4 py-3 text-right">
                     <button
-                      onClick={() => setSelectedBooking(b)}
+                      onClick={() => { setRatingValue((b as any).client_rating ?? 0); setRatingNotes((b as any).rating_notes ?? ''); setSelectedBooking(b) }}
                       className="text-xs px-2.5 py-1 rounded-lg bg-nestalk-primary/10 text-nestalk-primary font-semibold hover:bg-nestalk-primary/20 transition-colors"
                     >
                       Update
@@ -321,6 +345,40 @@ export function XtrasDispatchBoard() {
                 <span className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-medium border ${STATUS_COLORS[selectedBooking.status]}`}>
                   {selectedBooking.status}
                 </span>
+              </div>
+
+              {/* Client rating — always visible, editable */}
+              <div className="pt-3 border-t border-gray-100">
+                <p className="text-xs font-semibold text-gray-500 mb-2">Client Rating</p>
+                <div className="flex gap-1 mb-2">
+                  {[1,2,3,4,5].map(star => (
+                    <button
+                      key={star}
+                      onClick={() => setRatingValue(star)}
+                      className={`text-2xl transition-colors ${star <= ratingValue ? 'text-yellow-400' : 'text-gray-200 hover:text-yellow-300'}`}
+                    >
+                      ★
+                    </button>
+                  ))}
+                  {ratingValue > 0 && (
+                    <button onClick={() => setRatingValue(0)} className="text-xs text-gray-400 hover:text-gray-600 ml-1 self-center">Clear</button>
+                  )}
+                </div>
+                <textarea
+                  rows={2}
+                  placeholder="Notes (optional)..."
+                  value={ratingNotes}
+                  onChange={e => setRatingNotes(e.target.value)}
+                  className="w-full text-xs border border-gray-200 rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-nestalk-primary resize-none"
+                />
+                <button
+                  onClick={handleSaveRating}
+                  disabled={savingRating || ratingValue === 0}
+                  className="mt-2 w-full px-4 py-2 bg-nestalk-primary text-white rounded-lg text-sm font-medium hover:opacity-90 disabled:opacity-40 flex items-center justify-center gap-2"
+                >
+                  {savingRating && <Loader2 className="w-4 h-4 animate-spin" />}
+                  Save Rating
+                </button>
               </div>
             </div>
             <div className="p-4 border-t border-gray-100 space-y-2">
