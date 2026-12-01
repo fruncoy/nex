@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react'
+﻿import React, { useEffect, useState } from 'react'
 import { supabase } from '../lib/supabase'
-import { Plus, Users, Edit, Trash2, Copy, Minus } from 'lucide-react'
+import { Plus, Users } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 import { useToast } from '../contexts/ToastContext'
 
@@ -28,6 +28,7 @@ interface StaffMember {
   cohort_label?: string
   niche_training?: {
     cohort_id?: string
+    status?: string
     niche_cohorts?: {
       id: string
       cohort_number: number
@@ -38,76 +39,26 @@ interface StaffMember {
   referrals?: number
 }
 
-interface StaffMeeting {
-  id: string
-  title: string
-  meeting_type: 'General Meeting' | 'Online Webinar' | 'Training Session' | 'Welfare Meeting'
-  date_time: string
-  location?: string
-  notes?: string
-  is_finalized: boolean
-  created_at: string
-  created_by?: string
-}
-
-interface MeetingAttendance {
-  id: string
-  meeting_id: string
-  staff_id: string
-  present: boolean
-  notes?: string
-  staff?: StaffMember
-}
-
-interface Contribution {
-  id: string
-  staff_id: string
-  contribution_type: 'Volunteer Work' | 'Leadership' | 'Referral'
-  description: string
-  points: number
-  referral_staff_id?: string
-  date_of_contribution: string
-  created_at: string
-  created_by?: string
-  staff?: StaffMember
-}
-
 const meetingTypes = ['General Meeting', 'Online Webinar', 'Training Session', 'Welfare Meeting']
-const contributionTypes = ['Volunteer Work', 'Leadership', 'Referral']
-const employmentStatuses = ['Employed', 'Yet to be Employed', 'Blacklisted']
+const employmentStatuses = ['Employed', 'Blacklisted']
 
 export function StaffManagement() {
   const [activeTab, setActiveTab] = useState<'directory' | 'reports'>('directory')
   const [staffMembers, setStaffMembers] = useState<StaffMember[]>([])
   const [filteredStaffMembers, setFilteredStaffMembers] = useState<StaffMember[]>([])
   const [cohorts, setCohorts] = useState<Cohort[]>([])
-  const [meetings, setMeetings] = useState<StaffMeeting[]>([])
-  const [contributions, setContributions] = useState<Contribution[]>([])
-  const [attendance, setAttendance] = useState<MeetingAttendance[]>([])
-  const [allAttendance, setAllAttendance] = useState<MeetingAttendance[]>([])
   const [loading, setLoading] = useState(true)
-  const [meetingSearch, setMeetingSearch] = useState('')
-  const [meetingCohortFilter, setMeetingCohortFilter] = useState('all')
-  const [referralSearch, setReferralSearch] = useState('')
-  const [referralCohortFilter, setReferralCohortFilter] = useState('all')
-  const [pendingReferrals, setPendingReferrals] = useState<Record<string, number>>({})
-  const [savingReferrals, setSavingReferrals] = useState<Record<string, boolean>>({})
-  const [openMenuMeetingId, setOpenMenuMeetingId] = useState<string | null>(null)
-  const [confirmDeleteMeetingId, setConfirmDeleteMeetingId] = useState<string | null>(null)
   const [showAddStaffModal, setShowAddStaffModal] = useState(false)
   const [showAddMeetingModal, setShowAddMeetingModal] = useState(false)
-  const [showAddContributionModal, setShowAddContributionModal] = useState(false)
-  const [selectedMeeting, setSelectedMeeting] = useState<StaffMeeting | null>(null)
   const [selectedStaff, setSelectedStaff] = useState<StaffMember | null>(null)
   const [showEditModal, setShowEditModal] = useState(false)
   const [formData, setFormData] = useState<any>({})
   const [selectedStaffIds, setSelectedStaffIds] = useState<string[]>([])
   const [cohortFilter, setCohortFilter] = useState<string>('all')
   const [directorySearch, setDirectorySearch] = useState('')
-  const [bulkAction, setBulkAction] = useState<'none' | 'mark_signed' | 'update_employment'>('none')
   const [bulkEmploymentStatus, setBulkEmploymentStatus] = useState<string>('')
   const [bulkCocStatus, setBulkCocStatus] = useState<'yes' | 'no' | ''>('')
-  
+
   const { user, staff } = useAuth()
   const { showToast } = useToast()
 
@@ -131,9 +82,9 @@ export function StaffManagement() {
   }, [cohortFilter, staffMembers])
 
   const handleToggleStaffSelection = (staffId: string) => {
-    setSelectedStaffIds(prev => 
-      prev.includes(staffId) 
-        ? prev.filter(id => id !== staffId) 
+    setSelectedStaffIds(prev =>
+      prev.includes(staffId)
+        ? prev.filter(id => id !== staffId)
         : [...prev, staffId]
     )
   }
@@ -155,14 +106,14 @@ export function StaffManagement() {
       showToast('Please select a status (Yes/No)', 'error')
       return
     }
-    
+
     try {
       const promises = selectedStaffIds.map(id =>
         supabase.from('newstaff_members')
           .update({ signed_coc: bulkCocStatus === 'yes' })
           .eq('id', id)
       )
-      
+
       await Promise.all(promises)
       showToast(`Successfully updated ${selectedStaffIds.length} staff CoC status to ${bulkCocStatus}`, 'success')
       setSelectedStaffIds([])
@@ -183,14 +134,14 @@ export function StaffManagement() {
       showToast('Please select an employment status', 'error')
       return
     }
-    
+
     try {
       const promises = selectedStaffIds.map(id =>
         supabase.from('newstaff_members')
           .update({ employment_status: bulkEmploymentStatus })
           .eq('id', id)
       )
-      
+
       await Promise.all(promises)
       showToast(`Successfully updated employment status for ${selectedStaffIds.length} staff`, 'success')
       setSelectedStaffIds([])
@@ -205,11 +156,12 @@ export function StaffManagement() {
   const loadData = async () => {
     setLoading(true)
     try {
-      const [staffRes, meetingsRes, contributionsRes, cohortsRes, attendanceRes] = await Promise.all([
+      const [staffRes, cohortsRes] = await Promise.all([
         supabase.from('newstaff_members').select(`
           *,
           niche_training: niche_training_id (
             cohort_id,
+            status,
             niche_cohorts: cohort_id (
               id,
               cohort_number,
@@ -217,69 +169,23 @@ export function StaffManagement() {
             )
           )
         `).order('name', { ascending: true }),
-        supabase.from('newstaff_meetings').select('*').order('date_time', { ascending: false }),
-        supabase.from('newstaff_contributions').select('*, staff:newstaff_members(*)').order('created_at', { ascending: false }),
         supabase.from('niche_cohorts').select('*').order('cohort_number', { ascending: true }),
-        supabase.from('newstaff_meeting_attendance').select('*')
       ])
-      
+
       if (staffRes.data) {
-        // Calculate meetings attended and referrals for each staff member
-        const staffWithStats = staffRes.data.map(member => {
-          const meetingsAttended = attendanceRes.data?.filter(
-            a => a.staff_id === member.id && a.present
-          ).length || 0
-          
-          const referrals = contributionsRes.data?.filter(
-            c => c.staff_id === member.id && c.contribution_type === 'Referral'
-          ).length || 0
-          
-          return {
-            ...member,
-            meetingsAttended,
-            referrals
-          } as StaffMember
-        })
-        
-        // Order alphabetically by name
-        const sorted = [...staffWithStats].sort((a, b) => a.name.localeCompare(b.name))
+        const sorted = [...staffRes.data].sort((a, b) => a.name.localeCompare(b.name))
         setStaffMembers(sorted as StaffMember[])
         setFilteredStaffMembers(sorted as StaffMember[])
       }
-      
+
       if (cohortsRes.data) {
         setCohorts(cohortsRes.data as Cohort[])
-      }
-      if (meetingsRes.data) setMeetings(meetingsRes.data)
-      if (contributionsRes.data) setContributions(contributionsRes.data)
-      if (attendanceRes.data) {
-        setAttendance(attendanceRes.data)
-        setAllAttendance(attendanceRes.data)
       }
     } catch (error) {
       console.error('Error loading data:', error)
       showToast('Failed to load data', 'error')
     } finally {
       setLoading(false)
-    }
-  }
-
-  const loadAttendance = async (meetingId: string) => {
-    try {
-      const { data } = await supabase
-        .from('newstaff_meeting_attendance')
-        .select('*, staff:newstaff_members(*)')
-        .eq('meeting_id', meetingId)
-      if (data) {
-        // Merge into allAttendance, replace records for this meeting only
-        setAllAttendance(prev => [
-          ...prev.filter(a => a.meeting_id !== meetingId),
-          ...data
-        ])
-        setAttendance(data)
-      }
-    } catch (error) {
-      console.error('Error loading attendance:', error)
     }
   }
 
@@ -302,234 +208,10 @@ export function StaffManagement() {
     }
   }
 
-  const handleAddMeeting = async (e: React.FormEvent) => {
-    e.preventDefault()
-    try {
-      const meetingData = {
-        title: formData.date_time,
-        meeting_type: formData.meeting_type || 'General Meeting',
-        date_time: formData.date_time,
-        notes: formData.notes,
-        created_by: staff?.name || user?.email || 'System'
-      }
-      const { error, data } = await supabase.from('newstaff_meetings').insert(meetingData).select()
-      if (error) throw error
-      if (data && data[0]) {
-        setSelectedMeeting(data[0])
-        loadAttendance(data[0].id)
-      }
-      showToast('Meeting created successfully', 'success')
-      setShowAddMeetingModal(false)
-      setFormData({})
-      loadData()
-    } catch (error: any) {
-      console.error('Error adding meeting:', error)
-      showToast(error?.message || 'Failed to add meeting', 'error')
-    }
-  }
-
-  const handleDeleteMeeting = async (meetingId: string) => {
-    try {
-      await supabase.from('newstaff_meeting_attendance').delete().eq('meeting_id', meetingId)
-      await supabase.from('newstaff_meetings').delete().eq('id', meetingId)
-      if (selectedMeeting?.id === meetingId) setSelectedMeeting(null)
-      setConfirmDeleteMeetingId(null)
-      setOpenMenuMeetingId(null)
-      showToast('Meeting deleted', 'success')
-      loadData()
-    } catch (error) {
-      console.error('Error deleting meeting:', error)
-      showToast('Failed to delete meeting', 'error')
-    }
-  }
-
-  const handleAddContribution = async (e: React.FormEvent) => {
-    e.preventDefault()
-    try {
-      const { error } = await supabase.from('newstaff_contributions').insert({
-        ...formData,
-        created_by: staff?.name || user?.email || 'System'
-      })
-      if (error) throw error
-      showToast('Contribution recorded successfully', 'success')
-      setShowAddContributionModal(false)
-      setFormData({})
-      loadData()
-    } catch (error: any) {
-      console.error('Error adding contribution:', error)
-      showToast(error?.message || 'Failed to add contribution', 'error')
-    }
-  }
-
-  const handleToggleAttendance = async (meetingId: string, staffId: string, currentStatus: boolean) => {
-    try {
-      const existing = attendance.find(a => a.meeting_id === meetingId && a.staff_id === staffId)
-      if (existing) {
-        await supabase
-          .from('newstaff_meeting_attendance')
-          .update({ present: !currentStatus })
-          .eq('id', existing.id)
-      } else {
-        await supabase
-          .from('newstaff_meeting_attendance')
-          .insert({
-            meeting_id: meetingId,
-            staff_id: staffId,
-            present: true
-          })
-      }
-      await loadAttendance(meetingId)
-    } catch (error) {
-      console.error('Error updating attendance:', error)
-      showToast('Failed to update attendance', 'error')
-    }
-  }
-
-  const formatMeetingDate = (date_time: string) => {
-    const raw = date_time?.split('T')[0] || date_time
-    const [year, month, day] = raw.split('-').map(Number)
-    if (!year || !month || !day) return raw
-    const d = new Date(year, month - 1, day)
-    const suffix = [11,12,13].includes(day) ? 'th' : day % 10 === 1 ? 'st' : day % 10 === 2 ? 'nd' : day % 10 === 3 ? 'rd' : 'th'
-    return d.toLocaleDateString('en-GB', { weekday: 'short' }).toUpperCase() + ' ' + day + suffix + ' ' + d.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })
-  }
-
-  const toInitials = (name: string) => {
-    const parts = name.trim().split(/\s+/)
-    if (parts.length === 1) return name
-    const last = parts[parts.length - 1]
-    const initials = parts.slice(0, -1).map(p => p[0].toUpperCase()).join('')
-    return `${initials} ${last}`
-  }
-
-  const handleCopyAttendanceList = (meeting: StaffMeeting) => {
-    const nonBlacklisted = staffMembers.filter(m => m.employment_status !== 'Blacklisted')
-    const cohortGroups: { label: string; members: StaffMember[]; cohortNum: number }[] = []
-    const cohortIds = [...new Set(nonBlacklisted.map(m => m.niche_training?.niche_cohorts?.id || '__none__'))]
-    cohortIds.forEach(cid => {
-      const members = nonBlacklisted.filter(m => (m.niche_training?.niche_cohorts?.id || '__none__') === cid)
-      const cohortNum = members[0]?.niche_training?.niche_cohorts?.cohort_number
-      const fallbackLabel = members[0]?.cohort_label || 'No Cohort'
-      cohortGroups.push({ label: cohortNum ? `Cohort ${cohortNum}` : fallbackLabel, members, cohortNum: cohortNum || 9999 })
-    })
-    cohortGroups.sort((a, b) => a.cohortNum - b.cohortNum)
-
-    let lines = [`${formatMeetingDate(meeting.date_time)}, ${meeting.meeting_type || 'Meeting'} Attendance`, '']
-    cohortGroups.forEach(group => {
-      lines.push(`${group.label}`)
-      const present = group.members.filter(m => allAttendance.find(a => a.meeting_id === meeting.id && a.staff_id === m.id && a.present))
-      const absent = group.members.filter(m => !allAttendance.find(a => a.meeting_id === meeting.id && a.staff_id === m.id && a.present))
-      present.forEach((m, i) => lines.push(`  ${i + 1}. ${toInitials(m.name)} → Present ✓`))
-      absent.forEach((m, i) => lines.push(`  ${present.length + i + 1}. ${toInitials(m.name)} → Absent ✗`))
-      lines.push('')
-    })
-
-    navigator.clipboard.writeText(lines.join('\n')).then(() => {
-      showToast('Attendance list copied!', 'success')
-    }).catch(() => showToast('Failed to copy', 'error'))
-  }
-
-  const handleSaveReferrals = async (staffId: string, savedCount: number) => {
-    const pending = pendingReferrals[staffId]
-    if (pending === undefined || pending === savedCount) return
-    const delta = pending - savedCount
-    setSavingReferrals(prev => ({ ...prev, [staffId]: true }))
-    try {
-      if (delta > 0) {
-        const inserts = Array.from({ length: delta }, () => ({
-          staff_id: staffId,
-          contribution_type: 'Referral',
-          description: 'Referral',
-          points: 10,
-          date_of_contribution: new Date().toISOString().split('T')[0],
-          created_by: staff?.name || user?.email || 'System'
-        }))
-        const { error } = await supabase.from('newstaff_contributions').insert(inserts)
-        if (error) throw error
-      } else {
-        const { data, error: fetchError } = await supabase
-          .from('newstaff_contributions')
-          .select('id')
-          .eq('staff_id', staffId)
-          .eq('contribution_type', 'Referral')
-          .order('created_at', { ascending: false })
-          .limit(Math.abs(delta))
-        if (fetchError) throw fetchError
-        if (data && data.length > 0) {
-          const { error: deleteError } = await supabase
-            .from('newstaff_contributions')
-            .delete()
-            .in('id', data.map(d => d.id))
-          if (deleteError) throw deleteError
-        }
-      }
-      const { data: updatedContribs } = await supabase
-        .from('newstaff_contributions')
-        .select('id')
-        .eq('staff_id', staffId)
-        .eq('contribution_type', 'Referral')
-      const newCount = updatedContribs?.length || 0
-      setStaffMembers(prev => prev.map(m => m.id === staffId ? { ...m, referrals: newCount } : m))
-      setFilteredStaffMembers(prev => prev.map(m => m.id === staffId ? { ...m, referrals: newCount } : m))
-      setPendingReferrals(prev => { const n = { ...prev }; delete n[staffId]; return n })
-      showToast('Referrals saved', 'success')
-      loadData()
-    } catch (error: any) {
-      console.error('Failed to save referrals:', error)
-      showToast(error?.message || 'Failed to save referrals', 'error')
-    } finally {
-      setSavingReferrals(prev => { const n = { ...prev }; delete n[staffId]; return n })
-    }
-  }
-
-  const handleFinalizeMeeting = async (meetingId: string) => {
-    try {
-      await supabase
-        .from('newstaff_meetings')
-        .update({ is_finalized: true })
-        .eq('id', meetingId)
-      showToast('Meeting finalized!', 'success')
-      loadData()
-    } catch (error) {
-      console.error('Error finalizing meeting:', error)
-      showToast('Failed to finalize meeting', 'error')
-    }
-  }
-
-  const handleDeleteStaff = async (staffId: string, staffName: string) => {
-    if (confirm(`Are you sure you want to delete "${staffName}"? This action cannot be undone.`)) {
-      try {
-        await supabase
-          .from('newstaff_members')
-          .delete()
-          .eq('id', staffId)
-        showToast('Staff member deleted successfully', 'success')
-        loadData()
-      } catch (error) {
-        console.error('Error deleting staff:', error)
-        showToast('Failed to delete staff member', 'error')
-      }
-    }
-  }
-
-  const handleToggleCoc = async (staffId: string, currentStatus: boolean) => {
-    try {
-      await supabase
-        .from('newstaff_members')
-        .update({ signed_coc: !currentStatus })
-        .eq('id', staffId)
-      showToast('CoC status updated', 'success')
-      loadData()
-    } catch (error) {
-      console.error('Error updating CoC:', error)
-      showToast('Failed to update CoC status', 'error')
-    }
-  }
-
   const handleEditStaff = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!selectedStaff) return
-    
+
     try {
       await supabase
         .from('newstaff_members')
@@ -544,7 +226,7 @@ export function StaffManagement() {
           signed_coc: formData.signed_coc
         })
         .eq('id', selectedStaff.id)
-      
+
       showToast('Staff member updated successfully', 'success')
       setShowEditModal(false)
       loadData()
@@ -556,14 +238,11 @@ export function StaffManagement() {
 
   const autoSyncGraduates = async () => {
     try {
-      const { data, error } = await supabase.rpc('sync_graduates_to_staff')
+      const { error } = await supabase.rpc('sync_graduates_to_staff')
       if (error) throw error
-      
-      // Silent sync - just refresh data, no messages
       loadData()
     } catch (error: any) {
       console.error('Error auto-syncing graduates:', error)
-      // Silent fail - don't interrupt user
     }
   }
 
@@ -571,21 +250,12 @@ export function StaffManagement() {
     try {
       const { data, error } = await supabase.rpc('sync_graduates_to_staff')
       if (error) throw error
-      
       showToast(`Sync complete: ${data.imported} new, ${data.updated} updated, ${data.total} total`, 'success')
       loadData()
     } catch (error: any) {
       console.error('Error importing graduates:', error)
       showToast(error?.message || 'Failed to import graduates', 'error')
     }
-  }
-
-  const getStaffStats = (staffId: string) => {
-    const meetingsAttended = attendance.filter(a => a.staff_id === staffId && a.present).length
-    const staffContributions = contributions.filter(c => c.staff_id === staffId)
-    const totalPoints = staffContributions.reduce((sum, c) => sum + (c.points || 0), 0)
-    
-    return { meetingsAttended, contributions: staffContributions.length, totalPoints }
   }
 
   if (loading) {
@@ -610,12 +280,12 @@ export function StaffManagement() {
         {activeTab === 'directory' && (
           <div className="flex flex-col sm:flex-row w-full sm:w-auto gap-2">
             <button
-                onClick={handleImportGraduates}
-                className="flex items-center justify-center px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors w-full sm:w-auto"
-              >
-                <Users className="w-4 h-4 mr-2" />
-                Sync Graduates
-              </button>
+              onClick={handleImportGraduates}
+              className="flex items-center justify-center px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors w-full sm:w-auto"
+            >
+              <Users className="w-4 h-4 mr-2" />
+              Sync Graduates
+            </button>
             <button
               onClick={() => setShowAddStaffModal(true)}
               className="flex items-center justify-center px-4 py-2 bg-nestalk-primary text-white rounded-lg hover:bg-nestalk-primary/90 transition-colors w-full sm:w-auto"
@@ -673,10 +343,10 @@ export function StaffManagement() {
                   {cohorts
                     .filter(cohort => cohort.status !== 'upcoming')
                     .map(cohort => (
-                    <option key={cohort.id} value={cohort.id}>
-                      Cohort {cohort.cohort_number} {cohort.status === 'active' ? '(Active)' : cohort.status === 'completed' ? '(Completed)' : ''}
-                    </option>
-                  ))}
+                      <option key={cohort.id} value={cohort.id}>
+                        Cohort {cohort.cohort_number} {cohort.status === 'active' ? '(Active)' : cohort.status === 'completed' ? '(Completed)' : ''}
+                      </option>
+                    ))}
                   {[...new Set(staffMembers.map(m => m.cohort_label).filter(Boolean))].map(label => (
                     <option key={`label:${label}`} value={`label:${label}`}>{label}</option>
                   ))}
@@ -761,272 +431,49 @@ export function StaffManagement() {
                   <tbody className="bg-white divide-y divide-gray-200">
                     {filteredStaffMembers
                       .filter(m => m.name.toLowerCase().includes(directorySearch.toLowerCase()))
-                      .map((member, index) => (
-                      <tr key={member.id} className={selectedStaffIds.includes(member.id) ? 'bg-blue-50' : 'hover:bg-gray-50'}>
-                        <td className="px-4 py-4 whitespace-nowrap">
-                          <input
-                            type="checkbox"
-                            checked={selectedStaffIds.includes(member.id)}
-                            onChange={() => handleToggleStaffSelection(member.id)}
-                            className="h-4 w-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
-                          />
-                        </td>
-                        <td className="px-6 py-4 whitespace-nowrap">
-                          <div className="text-sm font-medium text-gray-900">
-                            {member.niche_training?.niche_cohorts ? (
-                              <>
-                                {member.name} <span className="text-xs text-orange-600 italic">Cohort {member.niche_training.niche_cohorts.cohort_number}</span>
-                              </>
-                            ) : member.cohort_label ? (
-                              <>
-                                {member.name} <span className="text-xs text-orange-600 italic">{member.cohort_label}</span>
-                              </>
-                            ) : (
-                              member.name
-                            )}
-                          </div>
-                        </td>
-                        <td className="px-3 py-4 whitespace-nowrap">
-                          <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${
-                            member.employment_status === 'Employed' ? 'bg-green-100 text-green-800' :
-                            member.employment_status === 'Blacklisted' ? 'bg-red-100 text-red-800' :
-                            'bg-yellow-100 text-yellow-800'
-                          }`}>
-                            {member.employment_status || 'Yet to be Employed'}
-                          </span>
-                        </td>
-
-                        <td className="px-3 py-4 whitespace-nowrap text-center w-32">
-                          <span className={`text-sm font-medium ${
-                            member.signed_coc
-                              ? 'text-green-800'
-                              : 'text-gray-600'
-                          }`}>
-                            {member.signed_coc ? 'Yes' : 'No'}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {activeTab === 'meetings' && (
-          <div className="space-y-4">
-            <div className="flex justify-end">
-              <button
-                onClick={() => setShowAddMeetingModal(true)}
-                className="flex items-center justify-center px-4 py-2 bg-nestalk-primary text-white rounded-lg hover:bg-nestalk-primary/90 transition-colors w-full sm:w-auto"
-              >
-                <Plus className="w-4 h-4 mr-2" />
-                Create Event
-              </button>
-            </div>
-
-            {meetings.map(meeting => (
-              <div key={meeting.id} className="bg-white rounded-lg shadow p-4 sm:p-6">
-                <div className="flex justify-between items-start mb-2">
-                  <div>
-                    <p className="font-semibold text-gray-900">{formatMeetingDate(meeting.date_time)}</p>
-                    {meeting.meeting_type && <p className="text-xs text-gray-400 mt-0.5">{meeting.meeting_type}</p>}
-                    {meeting.notes && <p className="text-sm text-gray-500 mt-1">{meeting.notes}</p>}
-                    <p className="text-xs text-green-700 font-medium mt-1">
-                      {allAttendance.filter(a => a.meeting_id === meeting.id && a.present).length} attended
-                    </p>
-                  </div>
-                  <div className="relative ml-2">
-                    <button
-                      onClick={() => setOpenMenuMeetingId(openMenuMeetingId === meeting.id ? null : meeting.id)}
-                      className="p-1 rounded hover:bg-gray-100 text-gray-400 hover:text-gray-600 text-lg leading-none"
-                    >⋯</button>
-                    {openMenuMeetingId === meeting.id && (
-                      <div className="absolute right-0 mt-1 w-36 bg-white border border-gray-200 rounded-lg shadow-lg z-10">
-                        <button
-                          onClick={() => { setConfirmDeleteMeetingId(meeting.id); setOpenMenuMeetingId(null) }}
-                          className="w-full text-left px-4 py-2 text-sm text-red-600 hover:bg-red-50 rounded-lg"
-                        >
-                          Delete
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {selectedMeeting?.id === meeting.id ? (
-                  <div className="border-t pt-4 mt-3">
-                    <div className="flex flex-col sm:flex-row gap-2 mb-3">
-                      <input
-                        type="text"
-                        placeholder="Search staff..."
-                        value={meetingSearch}
-                        onChange={e => setMeetingSearch(e.target.value)}
-                        className="flex-1 px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-nestalk-primary"
-                      />
-                      <select
-                        value={meetingCohortFilter}
-                        onChange={e => setMeetingCohortFilter(e.target.value)}
-                        className="px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-nestalk-primary"
-                      >
-                        <option value="all">All Cohorts</option>
-                        {cohorts.filter(c => c.status !== 'upcoming').map(c => (
-                          <option key={c.id} value={c.id}>Cohort {c.cohort_number}</option>
-                        ))}
-                        {[...new Set(staffMembers.map(m => m.cohort_label).filter(Boolean))].map(label => (
-                          <option key={`label:${label}`} value={`label:${label}`}>{label}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="space-y-2 max-h-64 overflow-y-auto">
-                      {staffMembers
-                        .filter(m => m.employment_status !== 'Blacklisted')
-                        .filter(m => meetingCohortFilter === 'all' || 
-                          (meetingCohortFilter.startsWith('label:') 
-                            ? m.cohort_label === meetingCohortFilter.slice(6)
-                            : m.niche_training?.niche_cohorts?.id === meetingCohortFilter))
-                        .filter(m => m.name.toLowerCase().includes(meetingSearch.toLowerCase()))
-                        .map(member => {
-                          const att = attendance.find(a => a.meeting_id === meeting.id && a.staff_id === member.id)
-                          return (
-                            <div key={member.id} className="flex items-center justify-between p-2 bg-gray-50 rounded">
-                              <span className="text-sm truncate mr-2">{member.name}</span>
-                              <button
-                                onClick={() => handleToggleAttendance(meeting.id, member.id, !!att?.present)}
-                                className={`px-3 py-1 rounded text-sm whitespace-nowrap ${
-                                  att?.present ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-500'
-                                }`}
-                              >
-                                {att?.present ? 'Present' : 'Absent'}
-                              </button>
+                      .map((member) => (
+                        <tr key={member.id} className={selectedStaffIds.includes(member.id) ? 'bg-blue-50' : 'hover:bg-gray-50'}>
+                          <td className="px-4 py-4 whitespace-nowrap">
+                            <input
+                              type="checkbox"
+                              checked={selectedStaffIds.includes(member.id)}
+                              onChange={() => handleToggleStaffSelection(member.id)}
+                              className="h-4 w-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
+                            />
+                          </td>
+                          <td className="px-6 py-4 whitespace-nowrap">
+                            <div className="text-sm font-medium text-gray-900">
+                              {member.niche_training?.niche_cohorts ? (
+                                <>
+                                  {member.name} <span className="text-xs text-orange-600 italic">Cohort {member.niche_training.niche_cohorts.cohort_number}</span>
+                                </>
+                              ) : member.cohort_label ? (
+                                <>
+                                  {member.name} <span className="text-xs text-orange-600 italic">{member.cohort_label}</span>
+                                </>
+                              ) : (
+                                member.name
+                              )}
                             </div>
-                          )
-                        })}
-                    </div>
-                    <div className="flex flex-col sm:flex-row justify-end gap-2 mt-4">
-                      <button onClick={() => setSelectedMeeting(null)} className="px-4 py-2 text-gray-600 hover:text-gray-800 w-full sm:w-auto">
-                        Close
-                      </button>
-                      <button
-                        onClick={() => handleCopyAttendanceList(meeting)}
-                        className="flex items-center justify-center px-4 py-2 bg-gray-600 text-white rounded-lg hover:bg-gray-700 w-full sm:w-auto"
-                      >
-                        <Copy className="w-4 h-4 mr-2" />
-                        Copy List
-                      </button>
-                      <button
-                        onClick={() => setSelectedMeeting(null)}
-                        className="px-4 py-2 bg-nestalk-primary text-white rounded-lg hover:bg-nestalk-primary/90 w-full sm:w-auto"
-                      >
-                        Save Changes
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <button
-                    onClick={() => { setSelectedMeeting(meeting); loadAttendance(meeting.id) }}
-                    className="mt-2 text-sm text-nestalk-primary hover:underline"
-                  >
-                    Take Attendance
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-
-        {activeTab === 'referrals' && (
-          <div className="space-y-4">
-            <div className="bg-white rounded-lg shadow p-4">
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="text"
-                  placeholder="Search staff..."
-                  value={referralSearch}
-                  onChange={e => setReferralSearch(e.target.value)}
-                  className="flex-1 px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-nestalk-primary"
-                />
-                <select
-                  value={referralCohortFilter}
-                  onChange={e => setReferralCohortFilter(e.target.value)}
-                  className="px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-nestalk-primary"
-                >
-                  <option value="all">All Cohorts</option>
-                  {cohorts.filter(c => c.status !== 'upcoming').map(c => (
-                    <option key={c.id} value={c.id}>Cohort {c.cohort_number}</option>
-                  ))}
-                  {[...new Set(staffMembers.map(m => m.cohort_label).filter(Boolean))].map(label => (
-                    <option key={`label:${label}`} value={`label:${label}`}>{label}</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-            <div className="bg-white rounded-lg shadow overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="min-w-full divide-y divide-gray-200">
-                  <thead className="bg-gray-50">
-                    <tr>
-                      <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider w-12">#</th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Name</th>
-                      <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider w-24">Referrals</th>
-                      <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">Update</th>
-                    </tr>
-                  </thead>
-                  <tbody className="bg-white divide-y divide-gray-200">
-                    {staffMembers
-                      .filter(m => m.employment_status !== 'Blacklisted')
-                      .filter(m => referralCohortFilter === 'all' || 
-                          (referralCohortFilter.startsWith('label:')
-                            ? m.cohort_label === referralCohortFilter.slice(6)
-                            : m.niche_training?.niche_cohorts?.id === referralCohortFilter))
-                      .filter(m => m.name.toLowerCase().includes(referralSearch.toLowerCase()))
-                      .map((member, index) => {
-                        const saved = member.referrals || 0
-                        const pending = pendingReferrals[member.id] ?? saved
-                        const isDirty = pending !== saved
-                        return (
-                          <tr key={member.id} className="hover:bg-gray-50">
-                            <td className="px-4 py-3 text-sm text-gray-500">{index + 1}</td>
-                            <td className="px-6 py-3 text-sm font-medium text-gray-900">
-                              {member.name}
-                              {member.niche_training?.niche_cohorts && (
-                                <span className="ml-2 text-xs text-orange-600 italic">Cohort {member.niche_training.niche_cohorts.cohort_number}</span>
-                              )}
-                              {!member.niche_training?.niche_cohorts && member.cohort_label && (
-                                <span className="ml-2 text-xs text-orange-600 italic">{member.cohort_label}</span>
-                              )}
-                            </td>
-                            <td className="px-4 py-3 text-center">
-                              <span className="text-sm font-bold text-gray-900">{saved}</span>
-                            </td>
-                            <td className="px-4 py-3">
-                              <div className="flex items-center justify-center gap-2">
-                                <button
-                                  onClick={() => setPendingReferrals(prev => ({ ...prev, [member.id]: Math.max(0, (prev[member.id] ?? saved) - 1) }))}
-                                  className="w-7 h-7 flex items-center justify-center rounded-full bg-gray-100 hover:bg-gray-200 text-gray-600"
-                                >
-                                  <Minus className="w-3 h-3" />
-                                </button>
-                                <span className={`text-sm font-semibold w-6 text-center ${isDirty ? 'text-nestalk-primary' : 'text-gray-500'}`}>{pending}</span>
-                                <button
-                                  onClick={() => setPendingReferrals(prev => ({ ...prev, [member.id]: (prev[member.id] ?? saved) + 1 }))}
-                                  className="w-7 h-7 flex items-center justify-center rounded-full bg-nestalk-primary hover:bg-nestalk-primary/90 text-white"
-                                >
-                                  <Plus className="w-3 h-3" />
-                                </button>
-                                <button
-                                  onClick={() => handleSaveReferrals(member.id, saved)}
-                                  disabled={!isDirty || savingReferrals[member.id]}
-                                  className="px-3 py-1 text-xs bg-nestalk-primary text-white rounded hover:bg-nestalk-primary/90 disabled:opacity-30 disabled:cursor-not-allowed"
-                                >
-                                  {savingReferrals[member.id] ? '...' : 'Save'}
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        )
-                      })}
+                          </td>
+                          <td className="px-3 py-4 whitespace-nowrap">
+                            <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${
+                              member.employment_status === 'Employed' ? 'bg-green-100 text-green-800' :
+                              member.employment_status === 'Blacklisted' ? 'bg-red-100 text-red-800' :
+                              'bg-yellow-100 text-yellow-800'
+                            }`}>
+                              {member.employment_status || '—'}
+                            </span>
+                          </td>
+                          <td className="px-3 py-4 whitespace-nowrap text-center w-32">
+                            <span className={`text-sm font-medium ${
+                              member.signed_coc ? 'text-green-800' : 'text-gray-600'
+                            }`}>
+                              {member.signed_coc ? 'Yes' : 'No'}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
                   </tbody>
                 </table>
               </div>
@@ -1035,24 +482,16 @@ export function StaffManagement() {
         )}
 
         {activeTab === 'reports' && (() => {
-          const total = staffMembers.length
           const employed = staffMembers.filter(m => m.employment_status === 'Employed').length
-          const yetToBeEmployed = staffMembers.filter(m => !m.employment_status || m.employment_status === 'Yet to be Employed').length
           const blacklisted = staffMembers.filter(m => m.employment_status === 'Blacklisted').length
-          const signedCoc = staffMembers.filter(m => m.signed_coc).length
-          const notSignedCoc = staffMembers.filter(m => !m.signed_coc).length
-          const totalMeetings = meetings.length
-          const totalReferrals = staffMembers.reduce((s, m) => s + (m.referrals || 0), 0)
-          const totalMeetingAttendances = allAttendance.filter(a => a.present).length
-          const avgAttendanceRate = total > 0 && totalMeetings > 0
-            ? Math.round((totalMeetingAttendances / (total * totalMeetings)) * 100)
-            : 0
+          const total = staffMembers.length
+          const empRate = total > 0 ? ((employed / total) * 100).toFixed(1) : '0'
 
-          // Per-cohort breakdown
           const cohortBreakdown = (() => {
             const groups: { label: string; cohortNum: number; count: number; employed: number; blacklisted: number }[] = []
             const seen = new Map<string, number>()
             staffMembers.forEach(m => {
+              if (m.niche_training?.status === 'Completed') return
               const cohortNum = m.niche_training?.niche_cohorts?.cohort_number
               const label = cohortNum ? `Cohort ${cohortNum}` : (m.cohort_label || 'No Cohort')
               if (!seen.has(label)) { seen.set(label, groups.length); groups.push({ label, cohortNum: cohortNum || 9999, count: 0, employed: 0, blacklisted: 0 }) }
@@ -1064,131 +503,131 @@ export function StaffManagement() {
             return groups.sort((a, b) => a.cohortNum - b.cohortNum)
           })()
 
-          const tiles = [
-            { label: 'Total Staff', value: total },
-            { label: 'Employed', value: employed },
-            { label: 'Yet to be Employed', value: yetToBeEmployed },
-            { label: 'Blacklisted', value: blacklisted },
-          ]
+          const totals = cohortBreakdown.reduce((acc, g) => ({
+            count: acc.count + g.count,
+            employed: acc.employed + g.employed,
+            blacklisted: acc.blacklisted + g.blacklisted,
+          }), { count: 0, employed: 0, blacklisted: 0 })
+
+          const highestBlacklist = [...cohortBreakdown].sort((a, b) => (b.blacklisted / b.count) - (a.blacklisted / a.count))[0]
+          const highestEmployed = [...cohortBreakdown].sort((a, b) => (b.employed / b.count) - (a.employed / a.count))[0]
+          const over50Blacklist = cohortBreakdown.filter(g => g.count > 0 && (g.blacklisted / g.count) > 0.5)
 
           return (
-            <div className="space-y-6">
-              {/* Stat tiles */}
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                {tiles.map(t => (
-                  <div key={t.label} className="bg-white border border-gray-200 rounded-lg p-4">
-                    <div className="text-xs font-medium text-gray-500">{t.label}</div>
-                    <div className="text-3xl font-bold my-1 text-gray-900">{t.value}</div>
-                  </div>
-                ))}
+            <div className="p-4">
+              <style>{`
+                @media print {
+                  .no-print { display: none !important; }
+                  body * { visibility: hidden; }
+                  .printable, .printable * { visibility: visible; }
+                  .printable {
+                    position: absolute;
+                    left: 0; top: 0;
+                    width: 210mm;
+                    padding: 12mm;
+                    box-sizing: border-box;
+                  }
+                }
+                @page { size: A4 portrait; margin: 0; }
+              `}</style>
+
+              <div className="no-print flex justify-end mb-4">
+                <button
+                  onClick={() => window.print()}
+                  className="px-4 py-2 bg-nestalk-primary text-white text-sm rounded-lg hover:opacity-90"
+                >
+                  Print
+                </button>
               </div>
 
-              {/* Cohort breakdown table */}
-              <div className="bg-white rounded-lg shadow overflow-hidden">
-                <div className="px-4 py-3 border-b">
-                  <h3 className="text-sm font-semibold text-gray-700">Breakdown by Cohort</h3>
+              <div className="printable bg-white mx-auto shadow-lg"
+                style={{ width: '210mm', minHeight: 'auto', padding: '12mm', boxSizing: 'border-box' }}>
+
+                <div className="mb-3">
+                  <h1 style={{ fontSize: '16px', fontWeight: 700, textAlign: 'center', letterSpacing: '3px', textTransform: 'uppercase', marginBottom: '6px' }}>
+                    NESTARA STAFF MANAGEMENT
+                  </h1>
+                  <div style={{ borderTop: '2px solid #111', borderBottom: '1px solid #ccc', padding: '4px 0', display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: '#666' }}>
+                    <span>Staff Report</span>
+                    <span>{new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}</span>
+                  </div>
                 </div>
-                <div className="overflow-x-auto">
-                  <table className="min-w-full divide-y divide-gray-200 text-sm">
-                    <thead className="bg-gray-50">
-                      <tr>
-                        <th className="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Cohort</th>
-                        <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 uppercase">Employed</th>
-                        <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 uppercase">Yet to be Employed</th>
-                        <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 uppercase">Blacklisted</th>
-                        <th className="px-4 py-3 text-center text-xs font-medium text-gray-500 uppercase">Employment / Blacklist</th>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '6px', marginBottom: '12px' }}>
+                  {[
+                    { label: 'Total Staff', value: String(total) },
+                    { label: 'Employed', value: String(employed) },
+                    { label: 'Blacklisted', value: String(blacklisted) },
+                    { label: 'Employment Rate', value: `${empRate}%` },
+                    { label: 'Blacklist Rate', value: `${total > 0 ? ((blacklisted / total) * 100).toFixed(1) : 0}%` },
+                    { label: 'Cohorts', value: String(cohortBreakdown.length) },
+                  ].map(t => (
+                    <div key={t.label} style={{ border: '1px solid #ccc', padding: '7px' }}>
+                      <div style={{ fontSize: '10px', color: '#888', textTransform: 'uppercase', letterSpacing: '1px', marginBottom: '4px' }}>{t.label}</div>
+                      <div style={{ fontSize: '18px', fontWeight: 700, color: '#111' }}>{t.value}</div>
+                    </div>
+                  ))}
+                </div>
+
+                <div style={{ marginBottom: '12px' }}>
+                  <div style={{ fontSize: '10px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '2px', color: '#666', marginBottom: '4px' }}>Cohort Breakdown</div>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '11px' }}>
+                    <thead>
+                      <tr style={{ borderTop: '2px solid #111', borderBottom: '1px solid #111' }}>
+                        <th style={{ textAlign: 'left', padding: '4px 8px 4px 0', fontWeight: 600 }}>Cohort</th>
+                        <th style={{ textAlign: 'right', padding: '4px 4px', fontWeight: 600 }}>Total</th>
+                        <th style={{ textAlign: 'right', padding: '4px 4px', fontWeight: 600 }}>Employed</th>
+                        <th style={{ textAlign: 'right', padding: '4px 4px', fontWeight: 600 }}>Blacklisted</th>
+                        <th style={{ textAlign: 'right', padding: '4px 4px', fontWeight: 600 }}>Emp %</th>
+                        <th style={{ textAlign: 'right', padding: '4px 0 4px 4px', fontWeight: 600 }}>Blacklist %</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-gray-100">
-                      {cohortBreakdown.map(g => (
-                        <tr key={g.label} className="hover:bg-gray-50">
-                          <td className="px-4 py-3 font-medium text-gray-900">{g.label}</td>
-                          <td className="px-4 py-3 text-center text-emerald-700 font-semibold">{g.employed}/{g.count}</td>
-                          <td className="px-4 py-3 text-center text-amber-700">{g.count - g.employed - g.blacklisted}/{g.count}</td>
-                          <td className="px-4 py-3 text-center text-red-600">{g.blacklisted}/{g.count}</td>
-                          <td className="px-4 py-3">
-                            <div className="flex flex-col items-center gap-1.5">
-                              <div className="flex items-center gap-2">
-                                <div className="w-20 bg-gray-200 rounded-full h-1.5">
-                                  <div className="bg-emerald-500 h-1.5 rounded-full" style={{ width: `${g.count > 0 ? Math.round((g.employed/g.count)*100) : 0}%` }} />
-                                </div>
-                                <span className="text-xs text-gray-500 w-8">{g.count > 0 ? Math.round((g.employed/g.count)*100) : 0}%</span>
-                              </div>
-                              <div className="flex items-center gap-2">
-                                <div className="w-20 bg-gray-200 rounded-full h-1.5">
-                                  <div className="bg-red-500 h-1.5 rounded-full" style={{ width: `${g.count > 0 ? Math.round((g.blacklisted/g.count)*100) : 0}%` }} />
-                                </div>
-                                <span className="text-xs text-gray-500 w-8">{g.count > 0 ? Math.round((g.blacklisted/g.count)*100) : 0}%</span>
-                              </div>
-                            </div>
-                          </td>
+                    <tbody>
+                      {cohortBreakdown.map((g, i) => (
+                        <tr key={g.label} style={{ borderBottom: '1px solid #eee', backgroundColor: i % 2 === 0 ? '#fff' : '#f9fafb' }}>
+                          <td style={{ padding: '3px 8px 3px 0' }}>{g.label}</td>
+                          <td style={{ textAlign: 'right', padding: '3px 4px' }}>{g.count}</td>
+                          <td style={{ textAlign: 'right', padding: '3px 4px' }}>{g.employed}</td>
+                          <td style={{ textAlign: 'right', padding: '3px 4px' }}>{g.blacklisted}</td>
+                          <td style={{ textAlign: 'right', padding: '3px 4px' }}>{g.count > 0 ? Math.round((g.employed/g.count)*100) : 0}%</td>
+                          <td style={{ textAlign: 'right', padding: '3px 0 3px 4px' }}>{g.count > 0 ? Math.round((g.blacklisted/g.count)*100) : 0}%</td>
                         </tr>
                       ))}
+                      <tr style={{ borderTop: '2px solid #111', fontWeight: 700 }}>
+                        <td style={{ padding: '4px 8px 4px 0' }}>TOTAL</td>
+                        <td style={{ textAlign: 'right', padding: '4px 4px' }}>{totals.count}</td>
+                        <td style={{ textAlign: 'right', padding: '4px 4px' }}>{totals.employed}</td>
+                        <td style={{ textAlign: 'right', padding: '4px 4px' }}>{totals.blacklisted}</td>
+                        <td style={{ textAlign: 'right', padding: '4px 4px' }}>{totals.count > 0 ? Math.round((totals.employed/totals.count)*100) : 0}%</td>
+                        <td style={{ textAlign: 'right', padding: '4px 0 4px 4px' }}>{totals.count > 0 ? Math.round((totals.blacklisted/totals.count)*100) : 0}%</td>
+                      </tr>
                     </tbody>
                   </table>
                 </div>
+
+                <div>
+                  <div style={{ fontSize: '10px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '2px', color: '#666', marginBottom: '4px' }}>Observations</div>
+                  <ul style={{ fontSize: '11px', color: '#333', lineHeight: '1.5', listStyle: 'none', padding: 0, margin: 0 }}>
+                    {highestBlacklist && (
+                      <li>— <strong>{highestBlacklist.label}</strong> has the highest blacklist rate at {Math.round((highestBlacklist.blacklisted/highestBlacklist.count)*100)}% ({highestBlacklist.blacklisted} of {highestBlacklist.count}).</li>
+                    )}
+                    {highestEmployed && (
+                      <li>— <strong>{highestEmployed.label}</strong> has the highest employment rate at {Math.round((highestEmployed.employed/highestEmployed.count)*100)}% ({highestEmployed.employed} of {highestEmployed.count}).</li>
+                    )}
+                    <li>— <strong>{cohortBreakdown.length}</strong> cohorts represented in the staff directory.</li>
+                    {over50Blacklist.length > 0 ? (
+                      <li>— Cohorts with blacklist rate above 50%: <strong>{over50Blacklist.map(g => g.label).join(', ')}</strong>.</li>
+                    ) : (
+                      <li>— No cohort has a blacklist rate exceeding 50%.</li>
+                    )}
+                    <li>— Overall employment rate is <strong>{empRate}%</strong> ({employed} of {total} staff employed).</li>
+                  </ul>
+                </div>
+
               </div>
             </div>
           )
         })()}
-
-        {activeTab === 'sponsorship' && (
-          <div className="bg-white rounded-lg shadow overflow-hidden">
-            <div className="p-4 sm:p-6 border-b">
-              <h3 className="text-lg font-medium text-gray-900">Sponsorship Candidates</h3>
-              <p className="text-sm text-gray-500">Ranked by engagement points · Referral = 10pts · Meeting = 5pts</p>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="min-w-full divide-y divide-gray-200">
-                <thead className="bg-gray-50">
-                  <tr>
-                    <th className="px-3 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Rank</th>
-                    <th className="px-3 sm:px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Name</th>
-                    <th className="px-3 sm:px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">Meetings</th>
-                    <th className="px-3 sm:px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">Referrals</th>
-                    <th className="px-3 sm:px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">Points</th>
-                  </tr>
-                </thead>
-                <tbody className="bg-white divide-y divide-gray-200">
-                  {[...staffMembers]
-                    .filter(m => m.employment_status !== 'Blacklisted')
-                    .map(member => ({
-                      ...member,
-                      points: (member.meetingsAttended || 0) * 5 + (member.referrals || 0) * 10
-                    }))
-                    .sort((a, b) => b.points - a.points)
-                    .map((member, index) => (
-                      <tr key={member.id} className="hover:bg-gray-50">
-                        <td className="px-3 sm:px-6 py-4 whitespace-nowrap">
-                          <span className={`inline-flex items-center justify-center w-6 h-6 rounded-full text-sm font-medium ${
-                            index === 0 ? 'bg-yellow-100 text-yellow-800' :
-                            index === 1 ? 'bg-gray-200 text-gray-700' :
-                            index === 2 ? 'bg-orange-100 text-orange-800' :
-                            'bg-gray-100 text-gray-600'
-                          }`}>
-                            {index + 1}
-                          </span>
-                        </td>
-                        <td className="px-3 sm:px-6 py-4 whitespace-nowrap">
-                          <div className="text-sm font-medium text-gray-900">{member.name}</div>
-                          {member.niche_training?.niche_cohorts ? (
-                            <span className="text-xs text-orange-600 italic">Cohort {member.niche_training.niche_cohorts.cohort_number}</span>
-                          ) : member.cohort_label ? (
-                            <span className="text-xs text-orange-600 italic">{member.cohort_label}</span>
-                          ) : null}
-                        </td>
-                        <td className="px-3 sm:px-6 py-4 whitespace-nowrap text-center text-sm text-gray-500">{member.meetingsAttended || 0}</td>
-                        <td className="px-3 sm:px-6 py-4 whitespace-nowrap text-center text-sm text-gray-500">{member.referrals || 0}</td>
-                        <td className="px-3 sm:px-6 py-4 whitespace-nowrap text-center">
-                          <span className="text-sm font-bold text-nestalk-primary">{member.points}</span>
-                        </td>
-                      </tr>
-                    ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
       </div>
 
       {/* Add Staff Modal */}
@@ -1398,7 +837,7 @@ export function StaffManagement() {
           <div className="bg-white rounded-lg max-w-md w-full">
             <div className="p-6">
               <h2 className="text-xl font-bold mb-4">Create Event</h2>
-              <form onSubmit={handleAddMeeting} className="space-y-4">
+              <form onSubmit={(e) => { e.preventDefault(); setShowAddMeetingModal(false); setFormData({}) }} className="space-y-4">
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">Date *</label>
                   <input
@@ -1442,22 +881,7 @@ export function StaffManagement() {
           </div>
         </div>
       )}
-
-      {/* Delete Meeting Confirmation */}
-      {confirmDeleteMeetingId && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-lg max-w-sm w-full p-6">
-            <h3 className="text-lg font-semibold text-gray-900 mb-2">Delete Meeting</h3>
-            <p className="text-sm text-gray-500 mb-6">Are you sure you want to delete this meeting? This will also remove all attendance records and cannot be undone.</p>
-            <div className="flex justify-end gap-3">
-              <button onClick={() => setConfirmDeleteMeetingId(null)} className="px-4 py-2 text-gray-600 hover:text-gray-800">Cancel</button>
-              <button onClick={() => handleDeleteMeeting(confirmDeleteMeetingId)} className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700">Delete</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Add Contribution Modal removed - replaced by Referrals tab */}
     </div>
   )
 }
+

@@ -25,7 +25,8 @@ import {
   UserX,
   Award,
   Heart,
-  UserCog
+  UserCog,
+  Sparkles
 } from 'lucide-react'
 
 export function Layout() {
@@ -77,10 +78,10 @@ export function Layout() {
         { name: 'GetMatch', href: '/get-match', icon: Heart }
       ]
     },
+    { name: 'Xtras', href: '/xtras', icon: Sparkles },
     { name: 'Staff Management', href: '/staff-management', icon: UserCog },
     { name: 'Member Portal', href: '/member-admin', icon: Users },
     { name: 'Updates', href: '/updates', icon: MessageCircle },
-
     { name: 'SMS Management', href: '/sms', icon: MessageCircle },
     { name: 'Nestara AI', href: '/nestara-ai', icon: Brain },
   ]

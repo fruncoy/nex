@@ -28,6 +28,11 @@ import VerifyCertificate from './pages/VerifyCertificate'
 import { StaffManagement } from './pages/StaffManagement'
 import { MemberPortal } from './pages/MemberPortal'
 import { MemberAdmin } from './pages/MemberAdmin'
+import { XtrasDashboard } from './pages/XtrasDashboard'
+import { XtrasDispatchBoard } from './pages/XtrasDispatchBoard'
+import { XtrasPackages } from './pages/XtrasPackages'
+import { XtrasRateCards } from './pages/XtrasRateCards'
+import { Xtras } from './pages/Xtras'
 
 function ProtectedLayout() {
   const { user, loading } = useAuth()
@@ -103,6 +108,8 @@ function AppRoutes() {
           <Route path="staff-management" element={<StaffManagement />} />
           <Route path="member-admin" element={<MemberAdmin />} />
           <Route path="updates" element={<Updates />} />
+
+          <Route path="xtras" element={<Xtras />} />
         </Route>
         <Route path="/digest" element={<ProtectedDigest />} />
         <Route path="/member" element={<MemberPortal />} />
