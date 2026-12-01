@@ -891,13 +891,35 @@ export function NicheReports() {
   const top100BL = blacklistRows.filter(r => r.rank! <= 100).length
 
   return (
-    <div className="p-6 max-w-[210mm] mx-auto">
+    <>
+      {/* Print styles */}
+      <style>{`
+        @media print {
+          body * { visibility: hidden; }
+          .niche-report-printable, .niche-report-printable * { visibility: visible; }
+          .niche-report-printable { position: absolute; left: 0; top: 0; width: 210mm; padding: 10mm; box-sizing: border-box; }
+          .no-print { display: none !important; }
+          .niche-report-modal { display: none !important; }
+        }
+        @page { size: A4 portrait; margin: 0; }
+      `}</style>
+
+    <div className="p-6 max-w-[210mm] mx-auto niche-report-printable">
       {/* Header */}
       <div className="flex items-start justify-between mb-6 flex-wrap gap-4">
         <div>
           <h1 className="text-2xl font-bold text-gray-900">NICHE Reports</h1>
           <p className="text-sm text-gray-500">Live analytics for NICHE training programme</p>
         </div>
+
+        <div className="flex items-center gap-2 no-print">
+          {/* Print button */}
+          <button
+            onClick={() => window.print()}
+            className="flex items-center gap-2 px-4 py-2 bg-gray-800 text-white rounded-lg hover:bg-gray-700 transition-colors text-sm font-medium"
+          >
+            Export A4
+          </button>
 
         {/* Period Dropdown */}
         <div className="relative" ref={dropdownRef}>
@@ -931,6 +953,7 @@ export function NicheReports() {
             </div>
           )}
         </div>
+        </div> {/* end no-print flex wrapper */}
       </div>
 
       {/* Loading */}
@@ -1316,7 +1339,7 @@ export function NicheReports() {
 
       {/* ── ALL COHORTS MODAL ── */}
       {showAllCohortsModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50" onClick={() => setShowAllCohortsModal(false)}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 no-print niche-report-modal" onClick={() => setShowAllCohortsModal(false)}>
           <div className="bg-white rounded-xl shadow-2xl w-full max-w-3xl max-h-[85vh] flex flex-col" onClick={e => e.stopPropagation()}>
             <div className="sticky top-0 bg-white border-b border-gray-200 px-6 py-4 flex items-center justify-between rounded-t-xl">
               <h3 className="text-sm font-bold text-gray-700 uppercase tracking-widest">Cohort Transformation — All Cohorts</h3>
@@ -1376,7 +1399,7 @@ export function NicheReports() {
 
       {/* ── ALL RANKINGS MODAL ── */}
       {showAllRanksModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50" onClick={() => setShowAllRanksModal(false)}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 no-print niche-report-modal" onClick={() => setShowAllRanksModal(false)}>
           <div className="bg-white rounded-xl shadow-2xl w-full max-w-5xl max-h-[85vh] flex flex-col" onClick={e => e.stopPropagation()}>
             <div className="sticky top-0 bg-white border-b border-gray-200 px-6 py-4 flex items-center justify-between rounded-t-xl">
               <h3 className="text-sm font-bold text-gray-700 uppercase tracking-widest">Ranking Board — All Trainees</h3>
@@ -1466,5 +1489,6 @@ export function NicheReports() {
         </div>
       )}
     </div>
+    </>
   )
 }
