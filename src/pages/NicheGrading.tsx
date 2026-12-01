@@ -1332,20 +1332,20 @@ export function NicheGrading() {
             <h1 className="text-2xl font-bold text-gray-900">NICHE Training Grading</h1>
             <p className="text-gray-600">Grade graduated trainees and view grading records</p>
           </div>
-          <div className="flex gap-3">
+          <div className="flex items-center gap-2">
             <button
               onClick={() => setShowExportModal(true)}
-              className="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors flex items-center gap-2"
+              className="p-2 text-gray-500 hover:text-green-600 hover:bg-green-50 rounded-lg transition-colors"
+              title="Export Report"
             >
-              <FileText className="w-4 h-4" />
-              Export Report
+              <FileText className="w-5 h-5" />
             </button>
             <button
               onClick={() => setView('grade')}
               className="px-4 py-2 bg-nestalk-primary text-white rounded-lg hover:bg-nestalk-primary/90 transition-colors flex items-center gap-2"
             >
               <GraduationCap className="w-4 h-4" />
-              Grade Trainees
+              Grade Trainee
             </button>
           </div>
         </div>
@@ -1356,7 +1356,7 @@ export function NicheGrading() {
           <div className="bg-white rounded-lg max-w-6xl w-full max-h-[90vh] overflow-y-auto">
             <div className="p-6">
               <div className="flex items-center justify-between mb-6">
-                <h2 className="text-xl font-semibold text-gray-900">Grade Trainees</h2>
+                <h2 className="text-xl font-semibold text-gray-900">Grade Trainee</h2>
                 <button
                   onClick={() => setView('records')}
                   className="text-gray-400 hover:text-gray-600"
