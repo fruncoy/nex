@@ -918,7 +918,7 @@ export function NicheReports() {
             onClick={() => window.print()}
             className="flex items-center gap-2 px-4 py-2 bg-gray-800 text-white rounded-lg hover:bg-gray-700 transition-colors text-sm font-medium"
           >
-            Export A4
+            Print
           </button>
 
         {/* Period Dropdown */}
