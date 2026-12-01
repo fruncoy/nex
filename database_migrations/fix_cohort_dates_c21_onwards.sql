@@ -3,7 +3,11 @@
 -- C21 onwards: sequential 14-day cohorts starting 11 Jan 2027, no overlaps
 -- Also fix C20 which has end_date before start_date
 
-UPDATE niche_cohorts SET start_date = '2026-11-30', end_date = '2026-12-13', status = 'upcoming' WHERE cohort_number = 20;
+-- Fix C19 status to completed (ended Nov 21 2026)
+UPDATE niche_cohorts SET status = 'completed' WHERE cohort_number = 19;
+
+-- Fix C20: correct dates and set as active (Dec 2 2026 is within Nov 30 – Dec 13)
+UPDATE niche_cohorts SET start_date = '2026-11-30', end_date = '2026-12-13', status = 'active' WHERE cohort_number = 20;
 
 UPDATE niche_cohorts SET start_date = '2027-01-11', end_date = '2027-01-24' WHERE cohort_number = 21;
 UPDATE niche_cohorts SET start_date = '2027-01-25', end_date = '2027-02-07' WHERE cohort_number = 22;
