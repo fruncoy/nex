@@ -107,6 +107,21 @@ const ERROR_CODES: Record<number, string> = {
 
 // ─── Shared send helper ───────────────────────────────────────────────────────
 
+// ─── Personalization helper ───────────────────────────────────────────────────
+// Always called before any send — resolves {firstName} with the recipient's
+// first name. Falls back to empty string if name is missing/numeric so the
+// token is removed rather than sent raw.
+function resolveMessage(template: string, recipientName: string): string {
+  const raw = recipientName?.trim() ?? ''
+  // If name looks like a phone number (all digits / starts with +/0) use empty string
+  const firstName = /^[+\d]/.test(raw) ? '' : raw.split(' ')[0]
+  return template
+    .replace(/\{firstName\}/gi, firstName)
+    .replace(/\{name\}/gi, firstName)
+    .replace(/\{[^}]+\}/g, '') // strip any other unreplaced tokens
+    .trim()
+}
+
 async function sendCampaign(opts: {
   name: string
   type: 'graduation' | 'weekly_digest' | 'broadcast'
@@ -144,7 +159,7 @@ async function sendCampaign(opts: {
 
   for (const r of recipients) {
     const phone = formatPhone(r.phone)
-    const msgToSend = r.personalizedMessage ?? message
+    const msgToSend = resolveMessage(r.personalizedMessage ?? message, r.name)
     const result = await smsService.sendSMS({
       recipientType: r.type,
       recipientId: r.id,
@@ -955,7 +970,6 @@ function BroadcastTab({ onRefresh }: { onRefresh: () => void }) {
   const [badDebtSearch, setBadDebtSearch] = useState('')
   const [customNumbers, setCustomNumbers] = useState('')
   const [message, setMessage] = useState('')
-  const [usePersonalization, setUsePersonalization] = useState(false)
   const [sending, setSending] = useState(false)
   const [loadingRecipients, setLoadingRecipients] = useState(false)
   const [campaigns, setCampaigns] = useState<Campaign[]>([])
@@ -1074,13 +1088,13 @@ function BroadcastTab({ onRefresh }: { onRefresh: () => void }) {
       return
     }
 
-    // Send to remaining
+    // Send to remaining — always resolve personalization tokens
     setResendingCampaign(campaign.id)
     await sendCampaign({
       name: `${campaign.name} (Resume)`,
       type: 'broadcast',
       message: campaign.message,
-      recipients: remaining,
+      recipients: remaining.map(r => ({ ...r, personalizedMessage: resolveMessage(campaign.message, r.name) })),
       staffId: staff?.id || '',
       staffName: staff?.name || 'System',
       showToast,
@@ -1118,16 +1132,17 @@ function BroadcastTab({ onRefresh }: { onRefresh: () => void }) {
 
     setAddRecipientsSending(true)
 
-    // Send SMS to new recipients
+    // Send SMS to new recipients — always resolve personalization tokens
     let success = 0, failed = 0
     for (const r of toAdd) {
+      const resolvedMsg = resolveMessage(addRecipientsMessage, r.name)
       const result = await smsService.sendSMS({
         recipientType: r.type,
         recipientId: r.id,
         recipientName: r.name,
         phoneNumber: r.phone,
         messageType: 'broadcast',
-        messageContent: addRecipientsMessage,
+        messageContent: resolvedMsg,
         sentBy: staff?.id || '',
       })
 
@@ -1136,7 +1151,7 @@ function BroadcastTab({ onRefresh }: { onRefresh: () => void }) {
         campaign_id: addingRecipientsToCampaign.id,
         recipient_name: r.name,
         recipient_phone: r.phone,
-        message: addRecipientsMessage,
+        message: resolvedMsg,
         status: result.success ? 'sent' : 'failed',
         error_message: result.error || null,
       })
@@ -1229,9 +1244,7 @@ function BroadcastTab({ onRefresh }: { onRefresh: () => void }) {
     if (!finalRecipients.length || !message.trim()) return
     setSending(true)
     const audienceLabel = audience === 'staff' ? 'Staff Members' : audience === 'clients' ? 'Clients' : audience === 'bad-debt' ? 'Bad Debt' : 'Custom'
-    const recipientsWithMsg = usePersonalization
-      ? finalRecipients.map(r => ({ ...r, personalizedMessage: message.replace(/\{firstName\}/g, r.name.split(' ')[0]) }))
-      : finalRecipients
+    const recipientsWithMsg = finalRecipients.map(r => ({ ...r, personalizedMessage: resolveMessage(message, r.name) }))
     await sendCampaign({
       name: `Broadcast - ${audienceLabel} - ${new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}`,
       type: 'broadcast',
@@ -1450,30 +1463,21 @@ function BroadcastTab({ onRefresh }: { onRefresh: () => void }) {
           <div>
             <div className="flex items-center justify-between mb-2">
               <div className="text-sm font-semibold text-gray-700">Message <span className="text-gray-400 font-normal">({message.length} chars)</span></div>
-              <label className="flex items-center gap-1.5 cursor-pointer select-none">
-                <div onClick={() => setUsePersonalization(p => !p)}
-                  className={`w-8 h-4 rounded-full transition-colors ${usePersonalization ? 'bg-nestalk-primary' : 'bg-gray-300'} relative`}>
-                  <div className={`absolute top-0.5 w-3 h-3 bg-white rounded-full shadow transition-transform ${usePersonalization ? 'translate-x-4' : 'translate-x-0.5'}`} />
-                </div>
-                <span className="text-xs text-gray-500">Personalise</span>
-              </label>
-            </div>
-            {usePersonalization && (
-              <div className="mb-1.5">
+              <div className="flex items-center gap-2">
                 <button type="button" onClick={() => setMessage(m => m + '{firstName}')}
                   className="text-xs px-2 py-1 border border-nestalk-primary text-nestalk-primary rounded hover:bg-nestalk-primary/10 transition-colors">
-                  + Insert &#123;firstName&#125;
+                  + {'{firstName}'}
                 </button>
-                <span className="text-xs text-gray-400 ml-2">replaced with each recipient's first name on send</span>
+                <span className="text-xs text-gray-400">auto-replaced on send</span>
               </div>
-            )}
+            </div>
             <textarea value={message} onChange={e => setMessage(e.target.value)} rows={6}
               placeholder="Type your broadcast message..."
               className="w-full text-sm border border-gray-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-nestalk-primary focus:border-transparent" />
-            {usePersonalization && finalRecipients.length > 0 && message.includes('{firstName}') && (
+            {finalRecipients.length > 0 && message.includes('{firstName}') && (
               <div className="mt-1.5 text-xs text-gray-500 bg-gray-50 border border-gray-200 rounded px-3 py-2">
                 <span className="font-medium text-gray-600">Preview: </span>
-                {message.replace(/\{firstName\}/g, finalRecipients[0].name.split(' ')[0])}
+                {resolveMessage(message, finalRecipients[0].name)}
               </div>
             )}
           </div>
