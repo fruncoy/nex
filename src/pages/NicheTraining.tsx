@@ -942,6 +942,16 @@ export function NicheTraining() {
         </div>
         <div className="flex items-center gap-2 ml-auto">
           <button
+            onClick={() => {
+              setImportType(activeTab)
+              setShowImportModal(true)
+            }}
+            className="flex items-center px-4 py-2 bg-nestalk-primary text-white rounded-lg hover:bg-nestalk-primary/90 transition-colors shadow-sm"
+          >
+            <UserPlus className="w-4 h-4 mr-2" />
+            Import Trainees
+          </button>
+          <button
             onClick={handleExport}
             className="p-2 text-gray-500 hover:text-green-600 hover:bg-green-50 rounded-lg transition-colors"
             title="Export Data"
@@ -955,16 +965,6 @@ export function NicheTraining() {
             title="Manage Cohorts"
           >
             <Edit className="w-4 h-4" />
-          </button>
-          <button
-            onClick={() => {
-              setImportType(activeTab)
-              setShowImportModal(true)
-            }}
-            className="flex items-center px-4 py-2 bg-nestalk-primary text-white rounded-lg hover:bg-nestalk-primary/90 transition-colors shadow-sm"
-          >
-            <UserPlus className="w-4 h-4 mr-2" />
-            Import Trainees
           </button>
         </div>
       </div>

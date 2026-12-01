@@ -1334,18 +1334,18 @@ export function NicheGrading() {
           </div>
           <div className="flex items-center gap-2">
             <button
-              onClick={() => setShowExportModal(true)}
-              className="p-2 text-gray-500 hover:text-green-600 hover:bg-green-50 rounded-lg transition-colors"
-              title="Export Report"
-            >
-              <FileText className="w-5 h-5" />
-            </button>
-            <button
               onClick={() => setView('grade')}
               className="px-4 py-2 bg-nestalk-primary text-white rounded-lg hover:bg-nestalk-primary/90 transition-colors flex items-center gap-2"
             >
               <GraduationCap className="w-4 h-4" />
               Grade Trainee
+            </button>
+            <button
+              onClick={() => setShowExportModal(true)}
+              className="p-2 text-gray-500 hover:text-green-600 hover:bg-green-50 rounded-lg transition-colors"
+              title="Export Report"
+            >
+              <FileText className="w-5 h-5" />
             </button>
           </div>
         </div>
