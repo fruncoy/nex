@@ -940,13 +940,21 @@ export function NicheTraining() {
           <h1 className="text-2xl font-bold text-gray-900">NICHE Training</h1>
           <p className="text-gray-600">Manage short course and skills training programs</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 ml-auto">
           <button
             onClick={handleExport}
             className="p-2 text-gray-500 hover:text-green-600 hover:bg-green-50 rounded-lg transition-colors"
             title="Export Data"
           >
             <Download className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowCohortManager(true)}
+            className="p-2 text-gray-500 hover:text-amber-600 hover:bg-amber-50 rounded-lg transition-colors"
+            title="Manage Cohorts"
+          >
+            <Edit className="w-4 h-4" />
           </button>
           <button
             onClick={() => {
@@ -984,18 +992,8 @@ export function NicheTraining() {
             ))}
           </select>
 
-          <button
-            type="button"
-            onClick={() => setShowCohortManager(true)}
-            className="p-2 text-gray-500 hover:text-amber-600 hover:bg-amber-50 rounded-lg transition-colors"
-            title="Manage Cohorts"
-          >
-            <Edit className="w-4 h-4" />
-          </button>
         </div>
       </div>
-
-      {/* Summary Cards */}
       <div className="grid grid-cols-4 gap-4 mt-4 mb-6">
         <div className="bg-white rounded-lg shadow p-4 border-l-4 border-green-500">
           <div className="text-2xl font-bold text-gray-900">
