@@ -3,7 +3,8 @@ import { supabase } from '../lib/supabase'
 import { smsService } from '../services/smsService'
 import { useAuth } from '../contexts/AuthContext'
 import { useToast } from '../contexts/ToastContext'
-import { RefreshCw, Search, Send, Users, Loader2, GraduationCap, MessageSquare, Radio, BarChart2, CheckCircle, XCircle, Clock, BookUser, Plus, Trash2, Pencil } from 'lucide-react'
+import { RefreshCw, Search, Send, Users, Loader2, MessageSquare, Radio, BarChart2, CheckCircle, XCircle, Clock, BookUser, Plus, Trash2, Pencil, AlertCircle, Wand2 } from 'lucide-react'
+import { CustomNumbersHelper } from '../components/ui/CustomNumbersHelper'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -130,10 +131,11 @@ async function sendCampaign(opts: {
   cohortId?: string
   staffId: string
   staffName: string
+  channels: Set<'sms' | 'whatsapp'>
   showToast: (msg: string, type: 'success' | 'error') => void
   onDone: () => void
 }) {
-  const { name, type, message, recipients, cohortId, staffId, staffName, showToast, onDone } = opts
+  const { name, type, message, recipients, cohortId, staffId, staffName, channels, showToast, onDone } = opts
 
   // Create campaign
   const { data: campaign, error: campErr } = await supabase
@@ -146,6 +148,7 @@ async function sendCampaign(opts: {
       recipients_count: recipients.length,
       status: 'sending',
       created_by: staffName,
+      channels: Array.from(channels), // Store which channels were used
     })
     .select()
     .single()
@@ -160,28 +163,49 @@ async function sendCampaign(opts: {
   for (const r of recipients) {
     const phone = formatPhone(r.phone)
     const msgToSend = resolveMessage(r.personalizedMessage ?? message, r.name)
-    const result = await smsService.sendSMS({
-      recipientType: r.type,
-      recipientId: r.id,
-      recipientName: r.name,
-      phoneNumber: phone,
-      messageType: type,
-      messageContent: msgToSend,
-      sentBy: staffId,
-    })
 
-    // Log to sms_records
-    await supabase.from('sms_records').insert({
-      campaign_id: campaign.id,
-      recipient_name: r.name,
-      recipient_phone: phone,
-      message: msgToSend,
-      status: result.success ? 'sent' : 'failed',
-      error_message: result.error || null,
-    })
+    // Send via each selected channel
+    for (const channel of channels) {
+      try {
+        if (channel === 'sms') {
+          const result = await smsService.sendSMS({
+            recipientType: r.type,
+            recipientId: r.id,
+            recipientName: r.name,
+            phoneNumber: phone,
+            messageType: type,
+            messageContent: msgToSend,
+            sentBy: staffId,
+          })
 
-    if (result.success) success++
-    else failed++
+          // Log to sms_records
+          await supabase.from('sms_records').insert({
+            campaign_id: campaign.id,
+            recipient_name: r.name,
+            recipient_phone: phone,
+            message: msgToSend,
+            status: result.success ? 'sent' : 'failed',
+            error_message: result.error || null,
+          })
+
+          if (result.success) success++
+          else failed++
+        } else if (channel === 'whatsapp') {
+          const { sendWhatsApp } = await import('../lib/messagingService')
+          const result = await sendWhatsApp(r.name, phone, msgToSend, {
+            recipientType: r.type,
+            recipientId: r.id,
+            messageType: type,
+          })
+
+          if (result.success) success++
+          else failed++
+        }
+      } catch (err) {
+        failed++
+        console.error(`Failed to send ${channel}:`, err)
+      }
+    }
   }
 
   // Update campaign
@@ -192,30 +216,30 @@ async function sendCampaign(opts: {
     sent_at: new Date().toISOString(),
   }).eq('id', campaign.id)
 
-  showToast(`Sent ${success} / ${recipients.length} messages${failed > 0 ? ` (${failed} failed)` : ''}`, success > 0 ? 'success' : 'error')
+  showToast(`Sent ${success} / ${recipients.length * channels.size} messages${failed > 0 ? ` (${failed} failed)` : ''}`, success > 0 ? 'success' : 'error')
   onDone()
 }
 
 // ─── Tab: Summary ─────────────────────────────────────────────────────────────
 
-function SummaryTab({ logs, onRefresh, loading }: { logs: SMSLog[]; onRefresh: () => void; loading: boolean }) {
-  const [search, setSearch] = useState('')
-  const [statusFilter, setStatusFilter] = useState('all')
-  const [typeFilter, setTypeFilter] = useState('all')
-  const [retryingIds, setRetryingIds] = useState<Set<string>>(new Set())
+function SummaryTab({ logs, onRefresh, loading, selectedChannels }: { logs: SMSLog[]; onRefresh: () => void; loading: boolean; selectedChannels: Set<'sms' | 'whatsapp'> }) {
   const [showErrorRef, setShowErrorRef] = useState(false)
-  const [expandedId, setExpandedId] = useState<string | null>(null)
-  const { showToast } = useToast()
+  const [whatsappLogs, setWhatsappLogs] = useState<any[]>([])
 
-  const filtered = logs.filter(l => {
-    if (statusFilter !== 'all' && l.status !== statusFilter) return false
-    if (typeFilter !== 'all' && l.message_type !== typeFilter) return false
-    if (search && !l.recipient_name.toLowerCase().includes(search.toLowerCase()) &&
-        !l.phone_number.includes(search) && !l.message_content.toLowerCase().includes(search.toLowerCase())) return false
-    return true
-  })
+  useEffect(() => {
+    loadWhatsappLogs()
+  }, [])
 
-  const stats = {
+  const loadWhatsappLogs = async () => {
+    const { data } = await supabase
+      .from('whatsapp_logs')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(500)
+    setWhatsappLogs(data || [])
+  }
+
+  const smsStats = {
     total: logs.length,
     sent: logs.filter(l => l.status === 'sent').length,
     failed: logs.filter(l => l.status === 'failed').length,
@@ -224,34 +248,84 @@ function SummaryTab({ logs, onRefresh, loading }: { logs: SMSLog[]; onRefresh: (
     successRate: logs.length > 0 ? Math.round((logs.filter(l => l.status === 'sent').length / logs.length) * 100) : 0,
   }
 
-  const handleRetry = async (logId: string) => {
-    setRetryingIds(prev => new Set([...prev, logId]))
-    try {
-      const result = await smsService.retryFailedSMS(logId)
-      if (result.success) { showToast('Retry successful', 'success'); onRefresh() }
-      else showToast(`Retry failed: ${result.error}`, 'error')
-    } finally {
-      setRetryingIds(prev => { const s = new Set(prev); s.delete(logId); return s })
-    }
+  const whatsappStats = {
+    total: whatsappLogs.length,
+    sent: whatsappLogs.filter(l => l.status === 'sent').length,
+    failed: whatsappLogs.filter(l => l.status === 'failed').length,
+    today: whatsappLogs.filter(l => new Date(l.created_at).toDateString() === new Date().toDateString()).length,
+    thisWeek: whatsappLogs.filter(l => new Date(l.created_at) >= new Date(Date.now() - 7 * 86400000)).length,
+    successRate: whatsappLogs.length > 0 ? Math.round((whatsappLogs.filter(l => l.status === 'sent').length / whatsappLogs.length) * 100) : 0,
+  }
+
+  const totalStats = {
+    total: smsStats.total + whatsappStats.total,
+    sent: smsStats.sent + whatsappStats.sent,
+    failed: smsStats.failed + whatsappStats.failed,
+    today: smsStats.today + whatsappStats.today,
+    thisWeek: smsStats.thisWeek + whatsappStats.thisWeek,
+    successRate: (smsStats.total + whatsappStats.total) > 0 ? Math.round(((smsStats.sent + whatsappStats.sent) / (smsStats.total + whatsappStats.total)) * 100) : 0,
   }
 
   return (
     <div className="space-y-6">
-      {/* Stats */}
-      <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
-        {[
-          { label: 'Total', value: stats.total, color: 'bg-blue-500' },
-          { label: 'Sent', value: stats.sent, color: 'bg-emerald-500' },
-          { label: 'Failed', value: stats.failed, color: 'bg-red-500' },
-          { label: 'Today', value: stats.today, color: 'bg-purple-500' },
-          { label: 'This Week', value: stats.thisWeek, color: 'bg-orange-500' },
-          { label: 'Success Rate', value: `${stats.successRate}%`, color: 'bg-indigo-500' },
-        ].map(s => (
-          <div key={s.label} className={`${s.color} text-white rounded-lg p-4`}>
-            <div className="text-xs font-medium opacity-80">{s.label}</div>
-            <div className="text-2xl font-bold">{s.value}</div>
-          </div>
-        ))}
+      {/* Overall Stats */}
+      <div>
+        <h2 className="text-sm font-semibold text-gray-700 mb-3">Overall</h2>
+        <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
+          {[
+            { label: 'Total', value: totalStats.total, color: 'bg-blue-500' },
+            { label: 'Sent', value: totalStats.sent, color: 'bg-emerald-500' },
+            { label: 'Failed', value: totalStats.failed, color: 'bg-red-500' },
+            { label: 'Today', value: totalStats.today, color: 'bg-purple-500' },
+            { label: 'This Week', value: totalStats.thisWeek, color: 'bg-orange-500' },
+            { label: 'Success Rate', value: `${totalStats.successRate}%`, color: 'bg-indigo-500' },
+          ].map(s => (
+            <div key={s.label} className={`${s.color} text-white rounded-lg p-4`}>
+              <div className="text-xs font-medium opacity-80">{s.label}</div>
+              <div className="text-2xl font-bold">{s.value}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* SMS Stats */}
+      <div>
+        <h2 className="text-sm font-semibold text-gray-700 mb-3">📱 SMS</h2>
+        <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
+          {[
+            { label: 'Total', value: smsStats.total, color: 'bg-blue-500' },
+            { label: 'Sent', value: smsStats.sent, color: 'bg-emerald-500' },
+            { label: 'Failed', value: smsStats.failed, color: 'bg-red-500' },
+            { label: 'Today', value: smsStats.today, color: 'bg-purple-500' },
+            { label: 'This Week', value: smsStats.thisWeek, color: 'bg-orange-500' },
+            { label: 'Success Rate', value: `${smsStats.successRate}%`, color: 'bg-indigo-500' },
+          ].map(s => (
+            <div key={`sms-${s.label}`} className={`${s.color} text-white rounded-lg p-4`}>
+              <div className="text-xs font-medium opacity-80">{s.label}</div>
+              <div className="text-2xl font-bold">{s.value}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* WhatsApp Stats */}
+      <div>
+        <h2 className="text-sm font-semibold text-gray-700 mb-3">💬 WhatsApp</h2>
+        <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
+          {[
+            { label: 'Total', value: whatsappStats.total, color: 'bg-green-500' },
+            { label: 'Sent', value: whatsappStats.sent, color: 'bg-emerald-500' },
+            { label: 'Failed', value: whatsappStats.failed, color: 'bg-red-500' },
+            { label: 'Today', value: whatsappStats.today, color: 'bg-purple-500' },
+            { label: 'This Week', value: whatsappStats.thisWeek, color: 'bg-orange-500' },
+            { label: 'Success Rate', value: `${whatsappStats.successRate}%`, color: 'bg-indigo-500' },
+          ].map(s => (
+            <div key={`wa-${s.label}`} className={`${s.color} text-white rounded-lg p-4`}>
+              <div className="text-xs font-medium opacity-80">{s.label}</div>
+              <div className="text-2xl font-bold">{s.value}</div>
+            </div>
+          ))}
+        </div>
       </div>
 
       {/* Error codes toggle */}
@@ -267,591 +341,15 @@ function SummaryTab({ logs, onRefresh, loading }: { logs: SMSLog[]; onRefresh: (
           </div>
         )}
       </div>
-
-      {/* Filters */}
-      <div className="flex flex-wrap gap-3">
-        <div className="relative flex-1 min-w-[200px]">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-          <input value={search} onChange={e => setSearch(e.target.value)}
-            placeholder="Search name, phone, message..."
-            className="w-full pl-9 pr-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-nestalk-primary focus:border-transparent" />
-        </div>
-        <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)}
-          className="text-sm border border-gray-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-nestalk-primary">
-          <option value="all">All Status</option>
-          <option value="sent">Sent</option>
-          <option value="failed">Failed</option>
-        </select>
-        <select value={typeFilter} onChange={e => setTypeFilter(e.target.value)}
-          className="text-sm border border-gray-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-nestalk-primary">
-          <option value="all">All Types</option>
-          {Object.entries(MSG_TYPE_LABEL).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-        </select>
-        <button onClick={onRefresh} className="p-2 border border-gray-300 rounded-lg hover:bg-gray-50">
-          <RefreshCw className={`w-4 h-4 text-gray-500 ${loading ? 'animate-spin' : ''}`} />
-        </button>
-      </div>
-
-      {/* Logs table */}
-      <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="bg-gray-50 border-b border-gray-200">
-              <tr>
-                <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">Recipient</th>
-                <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">Type</th>
-                <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">Message</th>
-                <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">Status</th>
-                <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">Sent By</th>
-                <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">Date</th>
-                <th className="px-4 py-3"></th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {filtered.map(log => (
-                <React.Fragment key={log.id}>
-                  <tr className="hover:bg-gray-50 cursor-pointer" onClick={() => setExpandedId(expandedId === log.id ? null : log.id)}>
-                    <td className="px-4 py-3">
-                      <div className="font-medium text-gray-900">{log.recipient_name}</div>
-                      <div className="text-xs text-gray-500">{log.phone_number}</div>
-                    </td>
-                    <td className="px-4 py-3">
-                      <span className="px-2 py-1 text-xs bg-gray-100 text-gray-700 rounded-full">
-                        {MSG_TYPE_LABEL[log.message_type] || log.message_type}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 max-w-[240px]">
-                      <div className="text-gray-700 truncate text-xs">{log.message_content}</div>
-                    </td>
-                    <td className="px-4 py-3">
-                      <span className={`px-2 py-1 text-xs font-medium rounded-full ${log.status === 'sent' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
-                        {log.status}
-                      </span>
-                      {log.response_code && log.response_code !== 200 && (
-                        <div className="text-xs text-gray-400 mt-0.5">{log.response_code}</div>
-                      )}
-                      {log.retry_count > 0 && <div className="text-xs text-gray-400">{log.retry_count}x retry</div>}
-                    </td>
-                    <td className="px-4 py-3 text-xs text-gray-600">{log.staff?.name || 'System'}</td>
-                    <td className="px-4 py-3 text-xs text-gray-500">
-                      {new Date(log.created_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}
-                      <div>{new Date(log.created_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</div>
-                    </td>
-                    <td className="px-4 py-3">
-                      {log.status === 'failed' && ![1004, 1006].includes(log.response_code) && (
-                        <button onClick={e => { e.stopPropagation(); handleRetry(log.id) }} disabled={retryingIds.has(log.id)}
-                          className="text-xs text-blue-600 hover:text-blue-800 disabled:opacity-50">
-                          {retryingIds.has(log.id) ? 'Retrying...' : 'Retry'}
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                  {expandedId === log.id && (
-                    <tr className="bg-gray-50">
-                      <td colSpan={6} className="px-6 py-4">
-                        <div className="text-xs font-semibold text-gray-500 uppercase mb-2">Full Message</div>
-                        <div className="text-sm text-gray-800 whitespace-pre-wrap bg-white border border-gray-200 rounded-lg p-3">{log.message_content}</div>
-                        <div className="mt-3 grid grid-cols-2 md:grid-cols-4 gap-3 text-xs text-gray-500">
-                          <div><span className="font-medium text-gray-700">Recipient:</span> {log.recipient_name}</div>
-                          <div><span className="font-medium text-gray-700">Phone:</span> {log.phone_number}</div>
-                          <div><span className="font-medium text-gray-700">Type:</span> {MSG_TYPE_LABEL[log.message_type] || log.message_type}</div>
-                          <div><span className="font-medium text-gray-700">Response:</span> {log.response_code} — {ERROR_CODES[log.response_code] || 'Unknown'}</div>
-                          <div><span className="font-medium text-gray-700">Sent by:</span> {log.staff?.name || 'System'}</div>
-                          <div><span className="font-medium text-gray-700">Date:</span> {new Date(log.created_at).toLocaleString('en-GB')}</div>
-                          {log.retry_count > 0 && <div><span className="font-medium text-gray-700">Retries:</span> {log.retry_count}</div>}
-                        </div>
-                      </td>
-                    </tr>
-                  )}
-                </React.Fragment>
-              ))}
-              {filtered.length === 0 && (
-                <tr><td colSpan={6} className="text-center py-10 text-gray-400 text-sm">No logs found</td></tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-  )
-}
-
-// ─── Tab: Graduation ──────────────────────────────────────────────────────────
-
-function GraduationTab({ onRefresh }: { onRefresh: () => void }) {
-  const { staff } = useAuth()
-  const { showToast } = useToast()
-  const [cohorts, setCohorts] = useState<Cohort[]>([])
-  const [selectedCohorts, setSelectedCohorts] = useState<string[]>([])
-  const [trainees, setTrainees] = useState<Trainee[]>([])
-  const [message, setMessage] = useState('')
-  const [sending, setSending] = useState(false)
-  const [loading, setLoading] = useState(true)
-  const [campaigns, setCampaigns] = useState<Campaign[]>([])
-  const [smsType, setSmsType] = useState<'graduated' | 'completed'>('graduated')
-
-  useEffect(() => {
-    loadCohorts()
-    loadCampaigns()
-  }, [])
-
-  useEffect(() => {
-    // Reset selections when type changes
-    setSelectedCohorts([])
-    setTrainees([])
-    setMessage('')
-  }, [smsType])
-
-  const loadCohorts = async () => {
-    setLoading(true)
-    const { data } = await supabase
-      .from('niche_cohorts')
-      .select('*')
-      .in('status', ['completed', 'graduated', 'active'])
-      .order('cohort_number', { ascending: false })
-
-    const withCounts = await Promise.all((data || []).map(async c => {
-      const { count: gradCount } = await supabase.from('niche_training')
-        .select('*', { count: 'exact', head: true })
-        .eq('cohort_id', c.id).eq('status', 'Graduated')
-        .not('phone', 'is', null).neq('phone', '')
-      const { count: compCount } = await supabase.from('niche_training')
-        .select('*', { count: 'exact', head: true })
-        .eq('cohort_id', c.id).eq('status', 'Completed')
-        .not('phone', 'is', null).neq('phone', '')
-      return { ...c, trainee_count: gradCount || 0, completed_count: compCount || 0 }
-    }))
-    setCohorts(withCounts.filter(c => (c.trainee_count > 0 || (c as any).completed_count > 0)))
-    setLoading(false)
-  }
-
-  const loadCampaigns = async () => {
-    const { data } = await supabase.from('sms_campaigns')
-      .select('*').eq('campaign_type', 'graduation')
-      .order('created_at', { ascending: false }).limit(10)
-    setCampaigns(data || [])
-  }
-
-  const toggleCohort = async (cohortId: string) => {
-    const next = selectedCohorts.includes(cohortId)
-      ? selectedCohorts.filter(id => id !== cohortId)
-      : [...selectedCohorts, cohortId]
-    setSelectedCohorts(next)
-
-    if (next.length === 0) { setTrainees([]); setMessage(''); return }
-
-    const statusFilter = smsType === 'graduated' ? 'Graduated' : 'Completed'
-    const { data } = await supabase.from('niche_training')
-      .select('id, name, phone, course, cohort_id')
-      .in('cohort_id', next)
-      .eq('status', statusFilter)
-      .not('phone', 'is', null).neq('phone', '')
-
-    const formatted = (data || []).map(t => ({
-      ...t,
-      formattedPhone: formatPhone(t.phone),
-      cohortNumber: cohorts.find(c => c.id === t.cohort_id)?.cohort_number,
-    }))
-    setTrainees(formatted)
-
-    const nums = next.map(id => cohorts.find(c => c.id === id)?.cohort_number).filter(Boolean).sort((a,b) => a-b)
-    const cohortText = nums.length === 1 ? `Cohort ${nums[0]}` : `Cohorts ${nums.join(', ')}`
-
-    if (smsType === 'graduated') {
-      setMessage(`Congratulations! You have successfully completed your NICHE 2-Week Training Program (${cohortText}). We are proud of your achievement and wish you success in your career. - Nestara Team`)
-    } else {
-      setMessage(`Thank you for completing your NICHE Short Course (${cohortText})! We hope it was valuable. We'd love your feedback — please reply to this message or call us. - Nestara Team`)
-    }
-  }
-
-  const handleSend = async () => {
-    if (!trainees.length || !message.trim()) return
-    setSending(true)
-    const nums = selectedCohorts.map(id => cohorts.find(c => c.id === id)?.cohort_number).filter(Boolean).sort((a,b) => a-b)
-    const label = smsType === 'graduated' ? 'Graduation' : 'Short Course Completion'
-    await sendCampaign({
-      name: `${label} - Cohort${nums.length > 1 ? 's' : ''} ${nums.join(', ')}`,
-      type: 'graduation',
-      message,
-      recipients: trainees.map(t => ({ id: t.id, name: t.name, phone: t.formattedPhone!, type: 'candidate' })),
-      cohortId: selectedCohorts[0],
-      staffId: staff?.id || '',
-      staffName: staff?.name || 'System',
-      showToast,
-      onDone: () => { setSelectedCohorts([]); setTrainees([]); setMessage(''); loadCampaigns(); onRefresh() },
-    })
-    setSending(false)
-  }
-
-  const sentCohortIds = new Set(campaigns.map(c => c.cohort_id).filter(Boolean))
-
-  return (
-    <div className="space-y-6">
-      {/* Type selector */}
-      <div className="flex gap-3">
-        <button onClick={() => setSmsType('graduated')}
-          className={`flex-1 py-3 rounded-lg border text-sm font-medium transition-colors ${
-            smsType === 'graduated' ? 'border-nestalk-primary bg-nestalk-primary/5 text-nestalk-primary' : 'border-gray-200 text-gray-600 hover:border-gray-300'
-          }`}>
-          🎓 2-Week Flagship Graduation
-        </button>
-        <button onClick={() => setSmsType('completed')}
-          className={`flex-1 py-3 rounded-lg border text-sm font-medium transition-colors ${
-            smsType === 'completed' ? 'border-purple-500 bg-purple-50 text-purple-700' : 'border-gray-200 text-gray-600 hover:border-gray-300'
-          }`}>
-          ✅ Short Course Completion + Feedback
-        </button>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Left: compose */}
-        <div className="space-y-5">
-          <div>
-            <div className="text-sm font-semibold text-gray-700 mb-3">
-              Select Cohorts — <span className="font-normal text-gray-500">{smsType === 'graduated' ? 'showing Graduated trainees' : 'showing Completed trainees'}</span>
-            </div>
-            {loading ? (
-              <div className="flex items-center gap-2 text-gray-400 text-sm py-6"><Loader2 className="w-4 h-4 animate-spin" /> Loading cohorts...</div>
-            ) : cohorts.length === 0 ? (
-              <div className="text-sm text-gray-400 py-6 text-center">No cohorts found</div>
-            ) : (
-              <div className="grid grid-cols-2 gap-2">
-                {cohorts.map(c => {
-                  const count = smsType === 'graduated' ? c.trainee_count : (c as any).completed_count
-                  if (count === 0) return null
-                  return (
-                    <button key={c.id} onClick={() => toggleCohort(c.id)}
-                      className={`text-left p-3 rounded-lg border transition-all ${
-                        selectedCohorts.includes(c.id)
-                          ? smsType === 'graduated' ? 'border-nestalk-primary bg-nestalk-primary/5' : 'border-purple-500 bg-purple-50'
-                          : 'border-gray-200 hover:border-gray-300'
-                      }`}>
-                      <div className="flex items-center justify-between">
-                        <div className="font-semibold text-sm text-gray-900">Cohort {c.cohort_number}</div>
-                        {sentCohortIds.has(c.id) && <span className="text-xs bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded-full">Sent</span>}
-                      </div>
-                      <div className="text-xs text-gray-500">{new Date(c.end_date).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</div>
-                      <div className={`text-xs font-medium ${smsType === 'graduated' ? 'text-emerald-600' : 'text-purple-600'}`}>{count} trainees</div>
-                    </button>
-                  )
-                })}
-              </div>
-            )}
-          </div>
-
-          {trainees.length > 0 && (
-            <div>
-              <div className="text-sm font-semibold text-gray-700 mb-2">Message <span className="text-gray-400 font-normal">({message.length} chars)</span></div>
-              <textarea value={message} onChange={e => setMessage(e.target.value)} rows={5}
-                className="w-full text-sm border border-gray-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-nestalk-primary focus:border-transparent" />
-              <button onClick={handleSend} disabled={sending || !message.trim()}
-                className={`mt-3 w-full flex items-center justify-center gap-2 px-4 py-2.5 text-white rounded-lg disabled:opacity-50 transition-colors text-sm font-medium ${
-                  smsType === 'graduated' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-purple-600 hover:bg-purple-700'
-                }`}>
-                {sending ? <><Loader2 className="w-4 h-4 animate-spin" /> Sending...</> : <><Send className="w-4 h-4" /> Send to {trainees.length} Trainees</>}
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Right: recipients preview */}
-        <div>
-          <div className="text-sm font-semibold text-gray-700 mb-3">
-            Recipients {trainees.length > 0 && <span className="text-gray-400 font-normal">({trainees.length})</span>}
-          </div>
-          {trainees.length === 0 ? (
-            <div className="text-sm text-gray-400 text-center py-10 border border-dashed border-gray-200 rounded-lg">Select cohorts to preview recipients</div>
-          ) : (
-            <div className="border border-gray-200 rounded-lg overflow-hidden max-h-80 overflow-y-auto">
-              {trainees.map((t, i) => (
-                <div key={t.id} className="flex items-center justify-between px-4 py-2.5 border-b border-gray-100 last:border-0 hover:bg-gray-50">
-                  <div className="flex items-center gap-3">
-                    <span className="text-xs text-gray-400 w-5">{i + 1}.</span>
-                    <div>
-                      <div className="text-sm font-medium text-gray-900">{t.name}</div>
-                      <div className="text-xs text-gray-400">Cohort {t.cohortNumber}</div>
-                    </div>
-                  </div>
-                  <div className="text-xs font-mono text-gray-500">{t.formattedPhone}</div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Past campaigns */}
-      {campaigns.length > 0 && (
-        <div>
-          <div className="text-sm font-semibold text-gray-700 mb-3">Past Graduation Campaigns</div>
-          <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
-            <table className="w-full text-sm">
-              <thead className="bg-gray-50 border-b border-gray-200">
-                <tr>
-                  <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">Campaign</th>
-                  
-                  <th className="text-center px-4 py-3 text-xs font-semibold text-gray-600">Sent</th>
-                  <th className="text-center px-4 py-3 text-xs font-semibold text-gray-600">Failed</th>
-                  <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">Date</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100">
-                {campaigns.map(c => (
-                  <tr key={c.id} className="hover:bg-gray-50">
-                    <td className="px-4 py-3 font-medium text-gray-900">{c.name}</td>
-                    
-                    <td className="text-center px-4 py-3 text-emerald-700 font-semibold">{c.sent_count}/{c.recipients_count}</td>
-                    <td className="text-center px-4 py-3 text-red-600">{c.failed_count}/{c.recipients_count}</td>
-                    <td className="px-4 py-3 text-xs text-gray-500">{new Date(c.created_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
     </div>
   )
 }
 
 // ─── Tab: Weekly Digest ───────────────────────────────────────────────────────
 
-function WeeklyTab({ onRefresh }: { onRefresh: () => void }) {
-  const { staff } = useAuth()
-  const { showToast } = useToast()
-  const [staffList, setStaffList] = useState<StaffMember[]>([])
-  const [selectedStaff, setSelectedStaff] = useState<string[]>([])
-  const [message, setMessage] = useState('')
-  const [sending, setSending] = useState(false)
-  const [stats, setStats] = useState({ activeTrainees: 0, availableStaff: 0, interviewsThisWeek: 0, graduatedTotal: 0, cohortNumber: 0, daysRemaining: 0, topPerformerName: '', topPerformerScore: 0, mostImprovedName: '' })
-  const [campaigns, setCampaigns] = useState<Campaign[]>([])
-
-  useEffect(() => {
-    loadStaff()
-    loadStats()
-    loadCampaigns()
-  }, [])
-
-  const loadStaff = async () => {
-    const { data } = await supabase.from('staff').select('id, name, role, username, phone').not('phone', 'is', null).neq('phone', '')
-    setStaffList(data || [])
-    setSelectedStaff((data || []).map((s: any) => s.id))
-  }
-
-  const loadStats = async () => {
-    const weekAgo = new Date(Date.now() - 7 * 86400000).toISOString()
-    const [{ count: activeTrainees }, { count: availableStaff }, { count: interviewsThisWeek }, { count: graduatedTotal }] = await Promise.all([
-      supabase.from('niche_training').select('*', { count: 'exact', head: true }).eq('status', 'Active'),
-      supabase.from('candidates').select('*', { count: 'exact', head: true }).eq('status', 'WON'),
-      supabase.from('niche_interviews').select('*', { count: 'exact', head: true }).gte('date_time', weekAgo),
-      supabase.from('niche_training').select('*', { count: 'exact', head: true }).eq('status', 'Graduated'),
-    ])
-
-    // Active cohort
-    const { data: activeCohort } = await supabase.from('niche_cohorts').select('*').eq('status', 'active').single()
-    const cohortNumber = activeCohort?.cohort_number || 0
-    const daysRemaining = activeCohort ? Math.max(0, Math.ceil((new Date(activeCohort.end_date).getTime() - Date.now()) / 86400000)) : 0
-
-    // Top performer and most improved from active cohort
-    let topPerformerName = ''
-    let topPerformerScore = 0
-    let mostImprovedName = ''
-
-    if (activeCohort?.id) {
-      const { data: trainees } = await supabase.from('niche_training').select('id, name').eq('cohort_id', activeCohort.id)
-      const traineeIds = trainees?.map(t => t.id) || []
-      const nameMap: Record<string, string> = {}
-      trainees?.forEach(t => { nameMap[t.id] = t.name })
-
-      if (traineeIds.length > 0) {
-        const { data: assessments } = await supabase
-          .from('niche_progress_assessments')
-          .select('trainee_id, assessment_day, question_1_score, question_2_score, question_3_score, question_4_score')
-          .in('trainee_id', traineeIds)
-
-        // Build per-trainee day averages
-        const scoreMap: Record<string, Record<number, number>> = {}
-        assessments?.forEach(a => {
-          const sc = [a.question_1_score, a.question_2_score, a.question_3_score, a.question_4_score].filter(s => s != null && s > 0) as number[]
-          if (sc.length > 0) {
-            if (!scoreMap[a.trainee_id]) scoreMap[a.trainee_id] = {}
-            scoreMap[a.trainee_id][a.assessment_day] = sc.reduce((s, v) => s + v, 0) / sc.length
-          }
-        })
-
-        const traineeList = traineeIds
-          .filter(id => scoreMap[id])
-          .map(id => {
-            const days = Object.keys(scoreMap[id]).map(Number).sort()
-            const avg = days.reduce((s, d) => s + scoreMap[id][d], 0) / days.length
-            const gain = days.length >= 2 ? scoreMap[id][days[days.length - 1]] - scoreMap[id][days[0]] : 0
-            return { id, name: nameMap[id] || '', avg, gain }
-          })
-
-        const top = [...traineeList].sort((a, b) => b.avg - a.avg)[0]
-        const improved = [...traineeList].filter(t => t.gain > 0).sort((a, b) => b.gain - a.gain)[0]
-
-        topPerformerName = top?.name || ''
-        topPerformerScore = top ? Math.round(top.avg * 10) / 10 : 0
-        mostImprovedName = improved?.name || ''
-      }
-    }
-
-    const s = { activeTrainees: activeTrainees || 0, availableStaff: availableStaff || 0, interviewsThisWeek: interviewsThisWeek || 0, graduatedTotal: graduatedTotal || 0, cohortNumber, daysRemaining, topPerformerName, topPerformerScore, mostImprovedName }
-    setStats(s)
-    buildMessage(s)
-  }
-
-  const loadCampaigns = async () => {
-    const { data } = await supabase.from('sms_campaigns').select('*').eq('type', 'weekly_digest').order('created_at', { ascending: false }).limit(5)
-    setCampaigns(data || [])
-  }
-
-  const buildMessage = (s: typeof stats) => {
-    const today = new Date()
-    const day = today.getDate()
-    const month = today.toLocaleDateString('en-US', { month: 'long' })
-    const year = today.getFullYear()
-    const ROMAN = ['','I','II','III','IV','V','VI','VII','VIII','IX','X','XI','XII']
-    const cohortRoman = ROMAN[s.cohortNumber] || s.cohortNumber
-
-    let body = `Nestara Digest Day ${day} ${month} ${year}\n\n`
-
-    if (s.cohortNumber > 0) {
-      body += `Cohort ${cohortRoman} is now in its final stage with ${s.daysRemaining} day${s.daysRemaining !== 1 ? 's' : ''} left.`
-      if (s.topPerformerName) {
-        const firstName = s.topPerformerName.split(' ')[0]
-        body += ` ${firstName} is leading the cohort with a score of ${s.topPerformerScore}.`
-      }
-      if (s.mostImprovedName) {
-        const firstName = s.mostImprovedName.split(' ')[0]
-        body += ` ${firstName} is the most improved.`
-      }
-      body += `\n\nMore: nestara.vercel.app/digest`
-    } else {
-      body += `Active trainees: ${s.activeTrainees}. Interviews this week: ${s.interviewsThisWeek}.\n\nMore: nestara.vercel.app/digest`
-    }
-
-    setMessage(body)
-  }
-
-  const toggleStaff = (id: string) =>
-    setSelectedStaff(prev => prev.includes(id) ? prev.filter(s => s !== id) : [...prev, id])
-
-  const handleSend = async () => {
-    const recipients = staffList.filter(s => selectedStaff.includes(s.id))
-    if (!recipients.length || !message.trim()) return
-    setSending(true)
-    await sendCampaign({
-      name: `Weekly Digest - ${new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}`,
-      type: 'weekly_digest',
-      message,
-      recipients: recipients.map(s => ({ id: s.id, name: s.name, phone: s.phone!, type: 'staff' })),
-      staffId: staff?.id || '',
-      staffName: staff?.name || 'System',
-      showToast,
-      onDone: () => { loadCampaigns(); onRefresh() },
-    })
-    setSending(false)
-  }
-
-  return (
-    <div className="space-y-6">
-      {/* Live stats */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-        {[
-          { label: 'Active Trainees', value: stats.activeTrainees, color: 'text-blue-700' },
-          { label: 'Available Staff', value: stats.availableStaff, color: 'text-emerald-700' },
-          { label: 'Interviews This Week', value: stats.interviewsThisWeek, color: 'text-purple-700' },
-          { label: 'Total Graduates', value: stats.graduatedTotal, color: 'text-orange-700' },
-        ].map(s => (
-          <div key={s.label} className="bg-white border border-gray-200 rounded-lg p-4">
-            <div className="text-xs text-gray-500 mb-1">{s.label}</div>
-            <div className={`text-2xl font-bold ${s.color}`}>{s.value}</div>
-          </div>
-        ))}
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Message */}
-        <div>
-          <div className="text-sm font-semibold text-gray-700 mb-2">Message <span className="text-gray-400 font-normal">({message.length} chars)</span></div>
-          <textarea value={message} onChange={e => setMessage(e.target.value)} rows={10}
-            className="w-full text-sm border border-gray-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-nestalk-primary focus:border-transparent" />
-          <button onClick={() => buildMessage(stats)} className="mt-1 text-xs text-nestalk-primary underline">Reset to default</button>
-          <button onClick={handleSend} disabled={sending || !selectedStaff.length || !message.trim()}
-            className="mt-3 w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-nestalk-primary text-white rounded-lg hover:bg-nestalk-primary/90 disabled:opacity-50 transition-colors text-sm font-medium">
-            {sending ? <><Loader2 className="w-4 h-4 animate-spin" /> Sending...</> : <><Send className="w-4 h-4" /> Send to {selectedStaff.length} Staff Members</>}
-          </button>
-        </div>
-
-        {/* Staff selection */}
-        <div>
-          <div className="flex items-center justify-between mb-2">
-            <div className="text-sm font-semibold text-gray-700">Staff Recipients</div>
-            <button onClick={() => setSelectedStaff(selectedStaff.length === staffList.length ? [] : staffList.map(s => s.id))}
-              className="text-xs text-nestalk-primary underline">
-              {selectedStaff.length === staffList.length ? 'Deselect all' : 'Select all'}
-            </button>
-          </div>
-          <div className="border border-gray-200 rounded-lg overflow-hidden max-h-72 overflow-y-auto">
-            {staffList.map(s => (
-              <div key={s.id} onClick={() => toggleStaff(s.id)}
-                className={`flex items-center justify-between px-4 py-2.5 border-b border-gray-100 last:border-0 cursor-pointer hover:bg-gray-50 ${selectedStaff.includes(s.id) ? 'bg-nestalk-primary/5' : ''}`}>
-                <div className="flex items-center gap-3">
-                  <div className={`w-4 h-4 rounded border-2 flex items-center justify-center flex-shrink-0 ${selectedStaff.includes(s.id) ? 'border-nestalk-primary bg-nestalk-primary' : 'border-gray-300'}`}>
-                    {selectedStaff.includes(s.id) && <CheckCircle className="w-3 h-3 text-white" />}
-                  </div>
-                  <div>
-                    <div className="text-sm font-medium text-gray-900">{s.name}</div>
-                    <div className="text-xs text-gray-400">{s.role}</div>
-                  </div>
-                </div>
-                <div className="text-xs font-mono text-gray-500">
-                  {s.phone ? s.phone : <span className="text-orange-400">No phone</span>}
-                </div>
-              </div>
-            ))}
-            {staffList.length === 0 && <div className="text-sm text-gray-400 text-center py-8">No staff found</div>}
-          </div>
-        </div>
-      </div>
-
-      {/* Past campaigns */}
-      {campaigns.length > 0 && (
-        <div>
-          <div className="text-sm font-semibold text-gray-700 mb-3">Past Weekly Digests</div>
-          <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
-            <table className="w-full text-sm">
-              <thead className="bg-gray-50 border-b border-gray-200">
-                <tr>
-                  <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">Name</th>
-                  <th className="text-center px-4 py-3 text-xs font-semibold text-gray-600">Sent</th>
-                  <th className="text-center px-4 py-3 text-xs font-semibold text-gray-600">Failed</th>
-                  <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">Date</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100">
-                {campaigns.map(c => (
-                  <tr key={c.id} className="hover:bg-gray-50">
-                    <td className="px-4 py-3 font-medium text-gray-900">{c.name}</td>
-                    <td className="text-center px-4 py-3 text-emerald-700 font-semibold">{c.sent_count}/{c.recipients_count}</td>
-                    <td className="text-center px-4 py-3 text-red-600">{c.failed_count}/{c.recipients_count}</td>
-                    <td className="px-4 py-3 text-xs text-gray-500">{new Date(c.created_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-    </div>
-  )
-}
-
 // ─── Tab: Directions ─────────────────────────────────────────────────────────
 
-function DirectionsTab({ onRefresh }: { onRefresh: () => void }) {
+function DirectionsTab({ onRefresh, selectedChannels, toggleChannel }: { onRefresh: () => void; selectedChannels: Set<'sms' | 'whatsapp'>; toggleChannel: (channel: 'sms' | 'whatsapp') => void }) {
   const { staff } = useAuth()
   const { showToast } = useToast()
   const [phone, setPhone] = useState('')
@@ -879,25 +377,41 @@ Karibu Sana!`
   const isValid = phone.replace(/\D/g, '').length >= 9
 
   const handleSend = async () => {
-    if (!isValid) return
+    if (!isValid || selectedChannels.size === 0) return
     setSending(true)
     try {
       const formatted = formatPhoneInput(phone)
-      const result = await smsService.sendSMS({
-        recipientType: 'candidate',
-        recipientName: formatted,
-        phoneNumber: formatted,
-        messageType: 'notification',
-        messageContent: DIRECTIONS_MSG,
-        sentBy: staff?.id || '',
-      })
-      if (result.success) {
-        showToast('Directions sent!', 'success')
-        setPhone('')
-        onRefresh()
-      } else {
-        showToast(`Failed: ${result.error}`, 'error')
+      
+      for (const channel of selectedChannels) {
+        if (channel === 'sms') {
+          const result = await smsService.sendSMS({
+            recipientType: 'candidate',
+            recipientName: formatted,
+            phoneNumber: formatted,
+            messageType: 'notification',
+            messageContent: DIRECTIONS_MSG,
+            sentBy: staff?.id || '',
+          })
+          if (!result.success) {
+            showToast(`SMS Failed: ${result.error}`, 'error')
+            return
+          }
+        } else {
+          const { sendWhatsApp } = await import('../lib/messagingService')
+          const result = await sendWhatsApp(formatted, formatted, DIRECTIONS_MSG, {
+            recipientType: 'candidate',
+            messageType: 'notification',
+          })
+          if (!result.success) {
+            showToast(`WhatsApp Failed: ${result.error}`, 'error')
+            return
+          }
+        }
       }
+      
+      showToast(`Directions sent via ${Array.from(selectedChannels).join(' + ')}!`, 'success')
+      setPhone('')
+      onRefresh()
     } finally {
       setSending(false)
     }
@@ -926,7 +440,7 @@ Karibu Sana!`
       </div>
       <button
         onClick={handleSend}
-        disabled={sending || !isValid}
+        disabled={sending || !isValid || selectedChannels.size === 0}
         className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-nestalk-primary text-white rounded-lg hover:bg-nestalk-primary/90 disabled:opacity-50 transition-colors text-sm font-medium"
       >
         {sending ? <><Loader2 className="w-4 h-4 animate-spin" /> Sending...</> : <><Send className="w-4 h-4" /> Send Directions</>}
@@ -954,9 +468,12 @@ interface SmsRecord {
   error_message?: string
 }
 
-function BroadcastTab({ onRefresh }: { onRefresh: () => void }) {
+type BroadcastSubTab = 'staff' | 'custom' | 'clients' | 'history'
+
+function BroadcastTab({ onRefresh, selectedChannels, toggleChannel }: { onRefresh: () => void; selectedChannels: Set<'sms' | 'whatsapp'>; toggleChannel: (channel: 'sms' | 'whatsapp') => void }) {
   const { staff } = useAuth()
   const { showToast } = useToast()
+  const [activeSubTab, setActiveSubTab] = useState<BroadcastSubTab>('staff')
   const [audience, setAudience] = useState<'staff' | 'custom' | 'clients' | 'bad-debt'>('staff')
   const [allStaff, setAllStaff] = useState<StaffWithCohort[]>([])
   const [selectedStaffIds, setSelectedStaffIds] = useState<Set<string>>(new Set())
@@ -969,6 +486,7 @@ function BroadcastTab({ onRefresh }: { onRefresh: () => void }) {
   const [selectedBadDebtIds, setSelectedBadDebtIds] = useState<Set<string>>(new Set())
   const [badDebtSearch, setBadDebtSearch] = useState('')
   const [customNumbers, setCustomNumbers] = useState('')
+  const [showHelper, setShowHelper] = useState(false)
   const [message, setMessage] = useState('')
   const [sending, setSending] = useState(false)
   const [loadingRecipients, setLoadingRecipients] = useState(false)
@@ -1095,6 +613,7 @@ function BroadcastTab({ onRefresh }: { onRefresh: () => void }) {
       type: 'broadcast',
       message: campaign.message,
       recipients: remaining.map(r => ({ ...r, personalizedMessage: resolveMessage(campaign.message, r.name) })),
+      channels: selectedChannels,
       staffId: staff?.id || '',
       staffName: staff?.name || 'System',
       showToast,
@@ -1132,32 +651,52 @@ function BroadcastTab({ onRefresh }: { onRefresh: () => void }) {
 
     setAddRecipientsSending(true)
 
-    // Send SMS to new recipients — always resolve personalization tokens
+    // Send to new recipients via selected channels
     let success = 0, failed = 0
     for (const r of toAdd) {
       const resolvedMsg = resolveMessage(addRecipientsMessage, r.name)
-      const result = await smsService.sendSMS({
-        recipientType: r.type,
-        recipientId: r.id,
-        recipientName: r.name,
-        phoneNumber: r.phone,
-        messageType: 'broadcast',
-        messageContent: resolvedMsg,
-        sentBy: staff?.id || '',
-      })
+      
+      // Send via each selected channel
+      for (const channel of selectedChannels) {
+        try {
+          if (channel === 'sms') {
+            const result = await smsService.sendSMS({
+              recipientType: r.type,
+              recipientId: r.id,
+              recipientName: r.name,
+              phoneNumber: r.phone,
+              messageType: 'broadcast',
+              messageContent: resolvedMsg,
+              sentBy: staff?.id || '',
+            })
 
-      // Log to sms_records
-      await supabase.from('sms_records').insert({
-        campaign_id: addingRecipientsToCampaign.id,
-        recipient_name: r.name,
-        recipient_phone: r.phone,
-        message: resolvedMsg,
-        status: result.success ? 'sent' : 'failed',
-        error_message: result.error || null,
-      })
+            await supabase.from('sms_records').insert({
+              campaign_id: addingRecipientsToCampaign.id,
+              recipient_name: r.name,
+              recipient_phone: r.phone,
+              message: resolvedMsg,
+              status: result.success ? 'sent' : 'failed',
+              error_message: result.error || null,
+            })
 
-      if (result.success) success++
-      else failed++
+            if (result.success) success++
+            else failed++
+          } else {
+            const { sendWhatsApp } = await import('../lib/messagingService')
+            const result = await sendWhatsApp(r.name, r.phone, resolvedMsg, {
+              recipientType: r.type,
+              recipientId: r.id,
+              messageType: 'broadcast',
+            })
+
+            if (result.success) success++
+            else failed++
+          }
+        } catch (err) {
+          failed++
+          console.error(`Failed to send ${channel}:`, err)
+        }
+      }
     }
 
     // Update campaign counts
@@ -1171,7 +710,7 @@ function BroadcastTab({ onRefresh }: { onRefresh: () => void }) {
       recipients_count: newRecipientsCount,
     }).eq('id', addingRecipientsToCampaign.id)
 
-    showToast(`Added ${success} recipients (${failed} failed)`, success > 0 ? 'success' : 'error')
+    showToast(`Added ${success} messages (${failed} failed)`, success > 0 ? 'success' : 'error')
     setAddRecipientsSending(false)
     setAddingRecipientsToCampaign(null)
     setAddRecipientsSelected(new Set())
@@ -1228,28 +767,79 @@ function BroadcastTab({ onRefresh }: { onRefresh: () => void }) {
     !badDebtSearch || r.full_name.toLowerCase().includes(badDebtSearch.toLowerCase()) || (r.phone || '').includes(badDebtSearch)
   )
 
-  const parseCustomNumbers = () =>
-    customNumbers.split(/[\n,]+/).map(l => l.trim()).filter(Boolean)
-      .map(phone => ({ name: phone, phone: formatPhone(phone), type: 'candidate' as const }))
+  const parseCustomNumbers = () => {
+    return customNumbers
+      .split('\n')
+      .map(line => line.trim())
+      .filter(Boolean)
+      .map(line => {
+        // Parse: phone, name, details
+        const parts = line.split(',').map(p => p.trim())
+        
+        if (parts.length >= 2) {
+          const phone = formatPhone(parts[0])
+          const name = parts[1]
+          const firstName = name.split(' ')[0]
+          const details = parts[2] || '' // Extra field for {xxx}
+          
+          return { 
+            name, 
+            phone, 
+            type: 'candidate' as const,
+            details // Store extra details
+          }
+        } else {
+          // Just a phone number
+          const phone = formatPhone(parts[0])
+          return { 
+            name: phone, 
+            phone, 
+            type: 'candidate' as const,
+            details: ''
+          }
+        }
+      })
+  }
 
-  const finalRecipients = audience === 'custom'
+  // Enhanced message resolver
+  const resolveCustomMessage = (template: string, recipient: ReturnType<typeof parseCustomNumbers>[0]) => {
+    let resolved = template
+    
+    // Replace tokens
+    resolved = resolved.replace(/{firstName}/gi, recipient.name.split(' ')[0])
+    resolved = resolved.replace(/{name}/gi, recipient.name)
+    resolved = resolved.replace(/{xxx}/gi, recipient.details)
+    
+    // Remove any unreplaced tokens
+    resolved = resolved.replace(/{[^}]+}/g, '')
+    
+    return resolved.trim()
+  }
+
+  const finalRecipients = activeSubTab === 'custom'
     ? parseCustomNumbers()
-    : audience === 'staff'
+    : activeSubTab === 'staff'
       ? allStaff.filter(m => selectedStaffIds.has(m.id)).map(m => ({ id: m.id, name: m.name, phone: formatPhone(m.phone), type: 'staff' as const }))
-      : audience === 'clients'
+      : activeSubTab === 'clients'
         ? allClients.filter(c => selectedClientIds.has(c.id)).map(c => ({ id: c.id, name: c.full_name, phone: formatPhone(c.phone), type: 'client' as const }))
-        : allBadDebt.filter(r => selectedBadDebtIds.has(r.id)).map(r => ({ id: r.id, name: r.full_name, phone: formatPhone(r.phone), type: 'client' as const }))
+        : []
 
   const handleSend = async () => {
     if (!finalRecipients.length || !message.trim()) return
     setSending(true)
-    const audienceLabel = audience === 'staff' ? 'Staff Members' : audience === 'clients' ? 'Clients' : audience === 'bad-debt' ? 'Bad Debt' : 'Custom'
-    const recipientsWithMsg = finalRecipients.map(r => ({ ...r, personalizedMessage: resolveMessage(message, r.name) }))
+    const audienceLabel = activeSubTab === 'staff' ? 'Staff Members' : activeSubTab === 'clients' ? 'Clients' : 'Custom'
+    const recipientsWithMsg = finalRecipients.map(r => ({ 
+      ...r, 
+      personalizedMessage: activeSubTab === 'custom' 
+        ? resolveCustomMessage(message, r as ReturnType<typeof parseCustomNumbers>[0])
+        : resolveMessage(message, r.name)
+    }))
     await sendCampaign({
       name: `Broadcast - ${audienceLabel} - ${new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}`,
       type: 'broadcast',
       message,
       recipients: recipientsWithMsg,
+      channels: selectedChannels,
       staffId: staff?.id || '',
       staffName: staff?.name || 'System',
       showToast,
@@ -1260,266 +850,292 @@ function BroadcastTab({ onRefresh }: { onRefresh: () => void }) {
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Left: compose */}
-        <div className="space-y-4">
-          {/* Audience */}
-          <div>
-            <div className="text-sm font-semibold text-gray-700 mb-2">Audience</div>
-            <div className="grid grid-cols-2 gap-2">
-              {[
-                { value: 'staff', label: 'A. Staff Members' },
-                { value: 'custom', label: 'B. Custom Numbers' },
-                { value: 'clients', label: 'C. Clients' },
-                { value: 'bad-debt', label: 'D. Bad Debt' },
-              ].map(opt => (
-                <button key={opt.value} onClick={() => setAudience(opt.value as any)}
-                  className={`px-3 py-2 text-sm rounded-lg border transition-colors ${
-                    audience === opt.value ? 'border-nestalk-primary bg-nestalk-primary/5 text-nestalk-primary font-medium' : 'border-gray-200 text-gray-600 hover:border-gray-300'
-                  }`}>
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Staff selector */}
-          {audience === 'staff' && (
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <div className="text-sm font-semibold text-gray-700">Select Staff <span className="text-gray-400 font-normal">({selectedStaffIds.size} selected)</span></div>
-                <button onClick={() => setSelectedStaffIds(
-                  selectedStaffIds.size === allStaff.length ? new Set() : new Set(allStaff.map(m => m.id))
-                )} className="text-xs text-nestalk-primary underline">
-                  {selectedStaffIds.size === allStaff.length ? 'Deselect all' : 'Select all'}
-                </button>
-              </div>
-              <div className="relative mb-2">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" />
-                <input value={staffSearch} onChange={e => setStaffSearch(e.target.value)}
-                  placeholder="Search staff..."
-                  className="w-full pl-8 pr-3 py-1.5 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-nestalk-primary" />
-              </div>
-              <div className="border border-gray-200 rounded-lg overflow-hidden max-h-64 overflow-y-auto">
-                {loadingRecipients ? (
-                  <div className="flex items-center justify-center py-6"><Loader2 className="w-4 h-4 animate-spin text-gray-400" /></div>
-                ) : staffByCohort.map(group => {
-                  const groupMembers = group.members.filter(m =>
-                    !staffSearch || m.name.toLowerCase().includes(staffSearch.toLowerCase()) || (m.phone || '').includes(staffSearch)
-                  )
-                  if (groupMembers.length === 0) return null
-                  const allSelected = groupMembers.every(m => selectedStaffIds.has(m.id))
-                  return (
-                    <div key={group.label}>
-                      <div className="flex items-center justify-between px-3 py-1.5 bg-gray-50 border-b border-gray-100">
-                        <span className="text-xs font-semibold text-gray-600">{group.label}</span>
-                        <button onClick={() => {
-                          const next = new Set(selectedStaffIds)
-                          groupMembers.forEach(m => allSelected ? next.delete(m.id) : next.add(m.id))
-                          setSelectedStaffIds(next)
-                        }} className="text-xs text-nestalk-primary underline">
-                          {allSelected ? 'Deselect' : 'Select all'}
-                        </button>
-                      </div>
-                      {groupMembers.map(m => (
-                        <div key={m.id} onClick={() => {
-                          const next = new Set(selectedStaffIds)
-                          next.has(m.id) ? next.delete(m.id) : next.add(m.id)
-                          setSelectedStaffIds(next)
-                        }} className={`flex items-center justify-between px-3 py-2 border-b border-gray-100 last:border-0 cursor-pointer hover:bg-gray-50 ${
-                          selectedStaffIds.has(m.id) ? 'bg-nestalk-primary/5' : ''
-                        }`}>
-                          <div className="flex items-center gap-2">
-                            <div className={`w-3.5 h-3.5 rounded border-2 flex-shrink-0 ${
-                              selectedStaffIds.has(m.id) ? 'border-nestalk-primary bg-nestalk-primary' : 'border-gray-300'
-                            }`} />
-                            <span className="text-sm text-gray-900">{m.name}</span>
-                          </div>
-                          <span className="text-xs font-mono text-gray-400">{m.phone}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Custom numbers */}
-          {audience === 'custom' && (
-            <div>
-              <div className="text-sm font-semibold text-gray-700 mb-2">Phone Numbers <span className="text-gray-400 font-normal text-xs">(one per line or comma separated)</span></div>
-              <textarea value={customNumbers} onChange={e => setCustomNumbers(e.target.value)} rows={5}
-                placeholder="0712345678&#10;0723456789&#10;+254734567890"
-                className="w-full text-sm border border-gray-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-nestalk-primary font-mono" />
-              <div className="text-xs text-gray-400 mt-1">{parseCustomNumbers().length} numbers parsed</div>
-            </div>
-          )}
-
-          {/* Clients selector */}
-          {audience === 'clients' && (
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <div className="text-sm font-semibold text-gray-700">Select Clients <span className="text-gray-400 font-normal">({selectedClientIds.size} selected)</span></div>
-                <button onClick={() => {
-                  const allSelected = filteredClients.every(c => selectedClientIds.has(c.id))
-                  const next = new Set(selectedClientIds)
-                  filteredClients.forEach(c => allSelected ? next.delete(c.id) : next.add(c.id))
-                  setSelectedClientIds(next)
-                }} className="text-xs text-nestalk-primary underline">
-                  {filteredClients.every(c => selectedClientIds.has(c.id)) ? 'Deselect all' : 'Select all'}
-                </button>
-              </div>
-              {/* Type filter */}
-              <div className="flex gap-1 mb-2 border border-gray-200 rounded-lg p-0.5 bg-gray-50 w-fit">
-                {(['all', 'placement', 'non-placement'] as const).map(t => {
-                  const count = t === 'all' ? allClients.length : allClients.filter(c => c.contact_type === t).length
-                  return (
-                    <button key={t} onClick={() => {
-                      setClientTypeFilter(t)
-                      // Auto-update selection to match the chosen type
-                      const matching = t === 'all' ? allClients : allClients.filter(c => c.contact_type === t)
-                      setSelectedClientIds(new Set(matching.map(c => c.id)))
-                    }}
-                      className={`px-3 py-1 text-xs rounded-md transition-colors ${clientTypeFilter === t ? 'bg-white shadow text-gray-900 font-medium' : 'text-gray-500 hover:text-gray-700'}`}>
-                      {t === 'all' ? 'All' : t === 'placement' ? 'Placement' : 'Non-Placement'} <span className="text-gray-400">({count})</span>
-                    </button>
-                  )
-                })}
-              </div>
-              <div className="relative mb-2">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" />
-                <input value={clientSearch} onChange={e => setClientSearch(e.target.value)}
-                  placeholder="Search clients..."
-                  className="w-full pl-8 pr-3 py-1.5 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-nestalk-primary" />
-              </div>
-              <div className="border border-gray-200 rounded-lg overflow-hidden max-h-64 overflow-y-auto">
-                {filteredClients.map(c => (
-                  <div key={c.id} onClick={() => {
-                    const next = new Set(selectedClientIds)
-                    next.has(c.id) ? next.delete(c.id) : next.add(c.id)
-                    setSelectedClientIds(next)
-                  }} className={`flex items-center justify-between px-3 py-2 border-b border-gray-100 last:border-0 cursor-pointer hover:bg-gray-50 ${
-                    selectedClientIds.has(c.id) ? 'bg-nestalk-primary/5' : ''
-                  }`}>
-                    <div className="flex items-center gap-2">
-                      <div className={`w-3.5 h-3.5 rounded border-2 flex-shrink-0 ${
-                        selectedClientIds.has(c.id) ? 'border-nestalk-primary bg-nestalk-primary' : 'border-gray-300'
-                      }`} />
-                      <span className="text-sm text-gray-900">{c.full_name}</span>
-                      <span className={`text-xs px-1.5 py-0.5 rounded-full ${c.contact_type === 'placement' ? 'bg-blue-100 text-blue-700' : 'bg-purple-100 text-purple-700'}`}>
-                        {c.contact_type === 'placement' ? 'P' : 'NP'}
-                      </span>
-                    </div>
-                    <span className="text-xs font-mono text-gray-400">{c.phone}</span>
-                  </div>
-                ))}
-                {filteredClients.length === 0 && <div className="text-sm text-gray-400 text-center py-6">No clients found</div>}
-              </div>
-            </div>
-          )}
-
-          {/* Bad Debt selector */}
-          {audience === 'bad-debt' && (
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <div className="text-sm font-semibold text-gray-700">Select Bad Debt Contacts <span className="text-gray-400 font-normal">({selectedBadDebtIds.size} selected)</span></div>
-                <button onClick={() => setSelectedBadDebtIds(
-                  selectedBadDebtIds.size === allBadDebt.length ? new Set() : new Set(allBadDebt.map(r => r.id))
-                )} className="text-xs text-nestalk-primary underline">
-                  {selectedBadDebtIds.size === allBadDebt.length ? 'Deselect all' : 'Select all'}
-                </button>
-              </div>
-              <div className="relative mb-2">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" />
-                <input value={badDebtSearch} onChange={e => setBadDebtSearch(e.target.value)}
-                  placeholder="Search bad debt contacts..."
-                  className="w-full pl-8 pr-3 py-1.5 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-nestalk-primary" />
-              </div>
-              <div className="border border-gray-200 rounded-lg overflow-hidden max-h-64 overflow-y-auto">
-                {filteredBadDebt.map(r => (
-                  <div key={r.id} onClick={() => {
-                    const next = new Set(selectedBadDebtIds)
-                    next.has(r.id) ? next.delete(r.id) : next.add(r.id)
-                    setSelectedBadDebtIds(next)
-                  }} className={`flex items-center justify-between px-3 py-2 border-b border-gray-100 last:border-0 cursor-pointer hover:bg-gray-50 ${
-                    selectedBadDebtIds.has(r.id) ? 'bg-red-50' : ''
-                  }`}>
-                    <div className="flex items-center gap-2">
-                      <div className={`w-3.5 h-3.5 rounded border-2 flex-shrink-0 ${
-                        selectedBadDebtIds.has(r.id) ? 'border-red-500 bg-red-500' : 'border-gray-300'
-                      }`} />
-                      <span className="text-sm text-gray-900">{r.full_name}</span>
-                    </div>
-                    <span className="text-xs font-mono text-gray-400">{r.phone}</span>
-                  </div>
-                ))}
-                {filteredBadDebt.length === 0 && <div className="text-sm text-gray-400 text-center py-6">No bad debt contacts found</div>}
-              </div>
-            </div>
-          )}
-
-          {/* Message */}
-          <div>
-            <div className="flex items-center justify-between mb-2">
-              <div className="text-sm font-semibold text-gray-700">Message <span className="text-gray-400 font-normal">({message.length} chars)</span></div>
-              <div className="flex items-center gap-2">
-                <button type="button" onClick={() => setMessage(m => m + '{firstName}')}
-                  className="text-xs px-2 py-1 border border-nestalk-primary text-nestalk-primary rounded hover:bg-nestalk-primary/10 transition-colors">
-                  + {'{firstName}'}
-                </button>
-                <span className="text-xs text-gray-400">auto-replaced on send</span>
-              </div>
-            </div>
-            <textarea value={message} onChange={e => setMessage(e.target.value)} rows={6}
-              placeholder="Type your broadcast message..."
-              className="w-full text-sm border border-gray-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-nestalk-primary focus:border-transparent" />
-            {finalRecipients.length > 0 && message.includes('{firstName}') && (
-              <div className="mt-1.5 text-xs text-gray-500 bg-gray-50 border border-gray-200 rounded px-3 py-2">
-                <span className="font-medium text-gray-600">Preview: </span>
-                {resolveMessage(message, finalRecipients[0].name)}
-              </div>
-            )}
-          </div>
-
-          <button onClick={handleSend} disabled={sending || !finalRecipients.length || !message.trim()}
-            className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-nestalk-primary text-white rounded-lg hover:bg-nestalk-primary/90 disabled:opacity-50 transition-colors text-sm font-medium">
-            {sending ? <><Loader2 className="w-4 h-4 animate-spin" /> Sending...</> : <><Send className="w-4 h-4" /> Send to {finalRecipients.length} Recipients</>}
+      {/* Sub-tabs */}
+      <div className="flex overflow-x-auto border-b border-gray-200 gap-1 scrollbar-hide">
+        {[
+          { id: 'staff', label: 'Staff Members' },
+          { id: 'clients', label: 'Clients' },
+          { id: 'custom', label: 'Custom Numbers' },
+          { id: 'history', label: 'History' },
+        ].map(tab => (
+          <button key={tab.id} onClick={() => setActiveSubTab(tab.id as BroadcastSubTab)}
+            className={`px-4 py-3 text-sm font-medium border-b-2 transition-colors whitespace-nowrap flex-shrink-0 ${
+              activeSubTab === tab.id
+                ? 'border-nestalk-primary text-nestalk-primary'
+                : 'border-transparent text-gray-500 hover:text-gray-700'
+            }`}>
+            {tab.label}
           </button>
-        </div>
-
-        {/* Right: recipients preview */}
-        <div>
-          <div className="text-sm font-semibold text-gray-700 mb-3">
-            Recipients Preview
-            {loadingRecipients && <Loader2 className="w-3 h-3 animate-spin inline ml-2 text-gray-400" />}
-            {finalRecipients.length > 0 && <span className="text-gray-400 font-normal ml-1">({finalRecipients.length})</span>}
-          </div>
-          {finalRecipients.length === 0 ? (
-            <div className="text-sm text-gray-400 text-center py-10 border border-dashed border-gray-200 rounded-lg">No recipients selected</div>
-          ) : (
-            <div className="border border-gray-200 rounded-lg overflow-hidden max-h-96 overflow-y-auto">
-              {finalRecipients.slice(0, 100).map((r, i) => (
-                <div key={i} className="flex items-center justify-between px-4 py-2.5 border-b border-gray-100 last:border-0 hover:bg-gray-50">
-                  <div className="flex items-center gap-3">
-                    <span className="text-xs text-gray-400 w-6">{i + 1}.</span>
-                    <div className="text-sm font-medium text-gray-900">{r.name}</div>
-                  </div>
-                  <div className="text-xs font-mono text-gray-500">{r.phone}</div>
-                </div>
-              ))}
-              {finalRecipients.length > 100 && (
-                <div className="text-center py-2 text-xs text-gray-400">+{finalRecipients.length - 100} more</div>
-              )}
-            </div>
-          )}
-        </div>
+        ))}
       </div>
 
-      {/* Past campaigns */}
-      {campaigns.length > 0 && (
-        <div>
-          <div className="text-sm font-semibold text-gray-700 mb-3">Past Broadcasts</div>
+      {/* Staff Members Tab */}
+      {activeSubTab === 'staff' && (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between mb-2">
+            <div className="text-sm font-semibold text-gray-700">Select Staff <span className="text-gray-400 font-normal">({selectedStaffIds.size} selected)</span></div>
+            <button onClick={() => setSelectedStaffIds(
+              selectedStaffIds.size === allStaff.length ? new Set() : new Set(allStaff.map(m => m.id))
+            )} className="text-xs text-nestalk-primary underline">
+              {selectedStaffIds.size === allStaff.length ? 'Deselect all' : 'Select all'}
+            </button>
+          </div>
+          <div className="relative mb-2">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" />
+            <input value={staffSearch} onChange={e => setStaffSearch(e.target.value)}
+              placeholder="Search staff..."
+              className="w-full pl-8 pr-3 py-1.5 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-nestalk-primary" />
+          </div>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Staff list */}
+            <div className="border border-gray-200 rounded-lg overflow-hidden max-h-80 overflow-y-auto">
+              {loadingRecipients ? (
+                <div className="flex items-center justify-center py-6"><Loader2 className="w-4 h-4 animate-spin text-gray-400" /></div>
+              ) : filteredStaff.length === 0 ? (
+                <div className="text-sm text-gray-400 text-center py-6">No staff found</div>
+              ) : filteredStaff.map(m => (
+                <div key={m.id} onClick={() => {
+                  const next = new Set(selectedStaffIds)
+                  next.has(m.id) ? next.delete(m.id) : next.add(m.id)
+                  setSelectedStaffIds(next)
+                }} className={`flex items-center justify-between px-4 py-3 border-b border-gray-100 last:border-0 cursor-pointer hover:bg-gray-50 ${
+                  selectedStaffIds.has(m.id) ? 'bg-nestalk-primary/5' : ''
+                }`}>
+                  <div className="flex items-center gap-3">
+                    <div className={`w-4 h-4 rounded border-2 flex-shrink-0 ${
+                      selectedStaffIds.has(m.id) ? 'border-nestalk-primary bg-nestalk-primary' : 'border-gray-300'
+                    }`} />
+                    <div>
+                      <div className="text-sm font-medium text-gray-900">{m.name}</div>
+                      <div className="text-xs text-gray-400">{m.employment_status}</div>
+                    </div>
+                  </div>
+                  <span className="text-xs font-mono text-gray-500">{m.phone}</span>
+                </div>
+              ))}
+            </div>
+
+            {/* Compose for staff */}
+            <div className="space-y-4">
+              <div>
+                <label className="block text-sm font-semibold text-gray-700 mb-2">Message</label>
+                <textarea value={message} onChange={e => setMessage(e.target.value)} rows={5}
+                  placeholder="Type your broadcast message..."
+                  className="w-full text-sm border border-gray-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-nestalk-primary focus:border-transparent" />
+                <div className="text-xs text-gray-400 mt-1">{message.length} characters</div>
+              </div>
+              <button type="button" onClick={() => setMessage(m => m + '{firstName}')}
+                className="text-xs px-3 py-1.5 border border-nestalk-primary text-nestalk-primary rounded hover:bg-nestalk-primary/10 transition-colors">
+                + Insert {'{firstName}'} token
+              </button>
+
+              {/* Preview */}
+              {selectedStaffIds.size > 0 && message.trim() && (
+                <div className="border border-gray-200 rounded-lg p-3 bg-gray-50 max-h-40 overflow-y-auto">
+                  <p className="text-xs font-semibold text-gray-600 mb-2">Preview (first 3 selected)</p>
+                  <div className="space-y-2">
+                    {Array.from(selectedStaffIds).slice(0, 3).map((id, idx) => {
+                      const staff = allStaff.find(m => m.id === id)
+                      if (!staff) return null
+                      const preview = resolveMessage(message, staff.name)
+                      return (
+                        <div key={id} className="bg-white border border-gray-100 rounded p-2 text-xs">
+                          <div className="font-medium text-gray-700">{staff.name}</div>
+                          <div className="text-gray-600 mt-1 leading-relaxed">{preview}</div>
+                        </div>
+                      )
+                    })}
+                    {selectedStaffIds.size > 3 && (
+                      <div className="text-xs text-gray-500 text-center py-1">... and {selectedStaffIds.size - 3} more</div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <button onClick={handleSend} disabled={sending || !selectedStaffIds.size || !message.trim()}
+                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-nestalk-primary text-white rounded-lg hover:bg-nestalk-primary/90 disabled:opacity-50 transition-colors text-sm font-medium">
+                {sending ? <><Loader2 className="w-4 h-4 animate-spin" /> Sending...</> : <><Send className="w-4 h-4" /> Send to {selectedStaffIds.size} Staff</>}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Custom Numbers Tab */}
+      {activeSubTab === 'custom' && (
+        <div className="space-y-4">
+          <button
+            onClick={() => setShowHelper(true)}
+            className="flex items-center gap-2 px-4 py-2 bg-black text-white rounded-lg hover:bg-gray-800 transition-colors text-sm font-medium"
+          >
+            Ask
+            <img src="/gpt.svg" alt="GPT" className="w-6 h-6" />
+          </button>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Phone input */}
+            <div>
+              <label className="block text-sm font-semibold text-gray-700 mb-2">Phone Numbers & Names</label>
+              <textarea value={customNumbers} onChange={e => setCustomNumbers(e.target.value)} rows={8}
+                placeholder={`0712345678, John Doe, Manager\n0723456789, Jane Smith, Developer\n+254734567890, Mike Johnson, Sales\n\n(Format: phone, name, details)`}
+                className="w-full text-sm border border-gray-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-nestalk-primary font-mono" />
+              <div className="text-xs text-gray-400 mt-1">{parseCustomNumbers().length} recipients parsed</div>
+            </div>
+
+            {/* Compose */}
+            <div className="space-y-4">
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <label className="block text-sm font-semibold text-gray-700">Message</label>
+                  <div className="flex gap-1.5">
+                    <button type="button" onClick={() => setMessage(m => m + '{firstName}')}
+                      className="text-xs px-2 py-1 border border-nestalk-primary text-nestalk-primary rounded hover:bg-nestalk-primary/10 transition-colors whitespace-nowrap">
+                      + {'{firstName}'}
+                    </button>
+                    <button type="button" onClick={() => setMessage(m => m + '{name}')}
+                      className="text-xs px-2 py-1 border border-nestalk-primary text-nestalk-primary rounded hover:bg-nestalk-primary/10 transition-colors whitespace-nowrap">
+                      + {'{name}'}
+                    </button>
+                    <button type="button" onClick={() => setMessage(m => m + '{xxx}')}
+                      className="text-xs px-2 py-1 border border-nestalk-primary text-nestalk-primary rounded hover:bg-nestalk-primary/10 transition-colors whitespace-nowrap">
+                      + {'{xxx}'}
+                    </button>
+                  </div>
+                </div>
+                <textarea value={message} onChange={e => setMessage(e.target.value)} rows={5}
+                  placeholder="Hi {firstName}, you are a {xxx}. Looking forward to working with you!"
+                  className="w-full text-sm border border-gray-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-nestalk-primary focus:border-transparent" />
+                <div className="text-xs text-gray-400 mt-1">{message.length} characters</div>
+              </div>
+
+              {/* Preview */}
+              {parseCustomNumbers().length > 0 && message.trim() && (
+                <div className="border border-gray-200 rounded-lg p-3 bg-gray-50 max-h-40 overflow-y-auto">
+                  <p className="text-xs font-semibold text-gray-600 mb-2">Preview (first 3 recipients)</p>
+                  <div className="space-y-2">
+                    {parseCustomNumbers().slice(0, 3).map((num, idx) => (
+                      <div key={idx} className="bg-white border border-gray-100 rounded p-2 text-xs">
+                        <div className="text-gray-600 leading-relaxed">{resolveCustomMessage(message, num)}</div>
+                      </div>
+                    ))}
+                    {parseCustomNumbers().length > 3 && (
+                      <div className="text-xs text-gray-500 text-center py-1">... and {parseCustomNumbers().length - 3} more</div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <button onClick={handleSend} disabled={sending || !parseCustomNumbers().length || !message.trim()}
+                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-nestalk-primary text-white rounded-lg hover:bg-nestalk-primary/90 disabled:opacity-50 transition-colors text-sm font-medium">
+                {sending ? <><Loader2 className="w-4 h-4 animate-spin" /> Sending...</> : <><Send className="w-4 h-4" /> Send to {parseCustomNumbers().length} Recipients</>}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Clients Tab */}
+      {activeSubTab === 'clients' && (
+        <div className="space-y-4">
+          <div className="flex gap-1 border border-gray-200 rounded-lg p-0.5 bg-gray-50 w-fit">
+            {(['all', 'placement', 'non-placement'] as const).map(t => {
+              const count = t === 'all' ? allClients.length : allClients.filter(c => c.contact_type === t).length
+              return (
+                <button key={t} onClick={() => {
+                  setClientTypeFilter(t)
+                  const matching = t === 'all' ? allClients : allClients.filter(c => c.contact_type === t)
+                  setSelectedClientIds(new Set(matching.map(c => c.id)))
+                }}
+                  className={`px-3 py-1 text-xs rounded-md transition-colors ${clientTypeFilter === t ? 'bg-white shadow text-gray-900 font-medium' : 'text-gray-500 hover:text-gray-700'}`}>
+                  {t === 'all' ? 'All' : t === 'placement' ? 'Placement' : 'Non-Placement'} <span className="text-gray-400">({count})</span>
+                </button>
+              )
+            })}
+          </div>
+          <div className="relative mb-2">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" />
+            <input value={clientSearch} onChange={e => setClientSearch(e.target.value)}
+              placeholder="Search clients..."
+              className="w-full pl-8 pr-3 py-1.5 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-nestalk-primary" />
+          </div>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Clients list */}
+            <div className="border border-gray-200 rounded-lg overflow-hidden max-h-80 overflow-y-auto">
+              {filteredClients.length === 0 ? (
+                <div className="text-sm text-gray-400 text-center py-6">No clients found</div>
+              ) : filteredClients.map(c => (
+                <div key={c.id} onClick={() => {
+                  const next = new Set(selectedClientIds)
+                  next.has(c.id) ? next.delete(c.id) : next.add(c.id)
+                  setSelectedClientIds(next)
+                }} className={`flex items-center justify-between px-4 py-3 border-b border-gray-100 last:border-0 cursor-pointer hover:bg-gray-50 ${
+                  selectedClientIds.has(c.id) ? 'bg-nestalk-primary/5' : ''
+                }`}>
+                  <div className="flex items-center gap-3">
+                    <div className={`w-4 h-4 rounded border-2 flex-shrink-0 ${
+                      selectedClientIds.has(c.id) ? 'border-nestalk-primary bg-nestalk-primary' : 'border-gray-300'
+                    }`} />
+                    <div>
+                      <div className="text-sm font-medium text-gray-900">{c.full_name}</div>
+                      <div className={`text-xs px-2 py-0.5 rounded-full w-fit ${c.contact_type === 'placement' ? 'bg-blue-100 text-blue-700' : 'bg-purple-100 text-purple-700'}`}>
+                        {c.contact_type === 'placement' ? 'Placement' : 'Non-Placement'}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="text-xs font-mono text-gray-500">{c.phone}</span>
+                </div>
+              ))}
+            </div>
+
+            {/* Compose */}
+            <div className="space-y-4">
+              <div>
+                <label className="block text-sm font-semibold text-gray-700 mb-2">Message</label>
+                <textarea value={message} onChange={e => setMessage(e.target.value)} rows={5}
+                  placeholder="Type your broadcast message..."
+                  className="w-full text-sm border border-gray-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-nestalk-primary focus:border-transparent" />
+                <div className="text-xs text-gray-400 mt-1">{message.length} characters</div>
+              </div>
+              <button type="button" onClick={() => setMessage(m => m + '{firstName}')}
+                className="text-xs px-3 py-1.5 border border-nestalk-primary text-nestalk-primary rounded hover:bg-nestalk-primary/10 transition-colors">
+                + Insert {'{firstName}'} token
+              </button>
+
+              {/* Preview */}
+              {selectedClientIds.size > 0 && message.trim() && (
+                <div className="border border-gray-200 rounded-lg p-3 bg-gray-50 max-h-40 overflow-y-auto">
+                  <p className="text-xs font-semibold text-gray-600 mb-2">Preview (first 3 selected)</p>
+                  <div className="space-y-2">
+                    {Array.from(selectedClientIds).slice(0, 3).map((id, idx) => {
+                      const client = allClients.find(c => c.id === id)
+                      if (!client) return null
+                      const preview = resolveMessage(message, client.full_name)
+                      return (
+                        <div key={id} className="bg-white border border-gray-100 rounded p-2 text-xs">
+                          <div className="font-medium text-gray-700">{client.full_name}</div>
+                          <div className="text-gray-600 mt-1 leading-relaxed">{preview}</div>
+                        </div>
+                      )
+                    })}
+                    {selectedClientIds.size > 3 && (
+                      <div className="text-xs text-gray-500 text-center py-1">... and {selectedClientIds.size - 3} more</div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <button onClick={handleSend} disabled={sending || !selectedClientIds.size || !message.trim()}
+                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-nestalk-primary text-white rounded-lg hover:bg-nestalk-primary/90 disabled:opacity-50 transition-colors text-sm font-medium">
+                {sending ? <><Loader2 className="w-4 h-4 animate-spin" /> Sending...</> : <><Send className="w-4 h-4" /> Send to {selectedClientIds.size} Clients</>}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* History Tab */}
+      {activeSubTab === 'history' && (
+        <div className="space-y-4">
           <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
             <table className="w-full text-sm">
               <thead className="bg-gray-50 border-b border-gray-200">
@@ -1534,284 +1150,117 @@ function BroadcastTab({ onRefresh }: { onRefresh: () => void }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {campaigns.map(c => {
+                {campaigns.length === 0 ? (
+                  <tr><td colSpan={7} className="text-center py-6 text-gray-400 text-sm">No campaigns yet</td></tr>
+                ) : campaigns.map(c => {
                   const remaining = c.recipients_count - c.sent_count - c.failed_count
                   return (
-                  <React.Fragment key={c.id}>
-                    <tr className="hover:bg-gray-50">
-                      <td className="px-4 py-3 font-medium text-gray-900 max-w-[160px] truncate">{c.name}</td>
-                      <td className="px-4 py-3 text-xs text-gray-500 max-w-[200px] truncate" title={c.message}>{c.message}</td>
-                      <td className="text-center px-4 py-3 text-emerald-700 font-semibold">{c.sent_count}/{c.recipients_count}</td>
-                      <td className="text-center px-4 py-3 text-red-600">{c.failed_count}/{c.recipients_count}</td>
-                      <td className="px-4 py-3 text-xs text-gray-500">{c.created_by}</td>
-                      <td className="px-4 py-3 text-xs text-gray-500">{new Date(c.created_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</td>
-                      <td className="px-4 py-3">
-                        <div className="flex items-center gap-1">
-                          <button onClick={async () => {
-                            setAddingRecipientsToCampaign(c)
-                            setAddRecipientsAudience('clients-placement')
-                            setAddRecipientsSelected(new Set())
-                            setAddRecipientsSearch('')
-                            setAddRecipientsMessage(c.message)
-                            setAddRecipientsShowSelected(false)
-                            // Fetch already-in-campaign recipients
-                            const { data: existingRecords } = await supabase.from('sms_records').select('recipient_phone').eq('campaign_id', c.id)
-                            const existingPhones = new Set((existingRecords || []).map(r => normalizePhone(r.recipient_phone)))
-                            setAddRecipientsAlreadyInCampaign(existingPhones)
-                          }}
-                            className="flex items-center gap-1 text-xs text-nestalk-primary hover:text-nestalk-primary/80 px-2 py-1 rounded hover:bg-nestalk-primary/10">
-                            <Plus className="w-3 h-3" /> Add
-                          </button>
-                          {remaining > 0 && (
-                            <button onClick={() => handleResumeCampaign(c)} disabled={resendingCampaign === c.id}
-                              className="flex items-center gap-1 text-xs text-emerald-600 hover:text-emerald-800 disabled:opacity-50 px-2 py-1 rounded hover:bg-emerald-50">
-                              {resendingCampaign === c.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
-                              Resume ({remaining})
+                    <React.Fragment key={c.id}>
+                      <tr className="hover:bg-gray-50">
+                        <td className="px-4 py-3 font-medium text-gray-900 max-w-[150px] truncate">{c.name}</td>
+                        <td className="px-4 py-3 text-xs text-gray-600 max-w-[200px] truncate" title={c.message}>{c.message}</td>
+                        <td className="text-center px-4 py-3 text-emerald-700 font-semibold">{c.sent_count}/{c.recipients_count}</td>
+                        <td className="text-center px-4 py-3 text-red-600 font-semibold">{c.failed_count}</td>
+                        <td className="px-4 py-3 text-xs text-gray-500">{c.created_by}</td>
+                        <td className="px-4 py-3 text-xs text-gray-500">{new Date(c.created_at).toLocaleDateString('en-GB')}</td>
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-1">
+                            <button onClick={() => toggleCampaignRecords(c.id)}
+                              className="flex items-center gap-1 text-xs text-gray-400 hover:text-gray-600 px-2 py-1 rounded hover:bg-gray-50">
+                              <Users className="w-3 h-3" />
                             </button>
-                          )}
-                          <button onClick={() => setEditingCampaign({ id: c.id, name: c.name })}
-                            className="flex items-center gap-1 text-xs text-gray-400 hover:text-blue-600 px-2 py-1 rounded hover:bg-blue-50">
-                            <Pencil className="w-3 h-3" />
-                          </button>
-                          <button onClick={() => toggleCampaignRecords(c.id)}
-                            className="flex items-center gap-1 text-xs text-gray-400 hover:text-gray-600 px-2 py-1 rounded hover:bg-gray-50">
-                            <Users className="w-3 h-3" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                    {expandedCampaignId === c.id && (
-                      <tr>
-                        <td colSpan={7} className="bg-gray-50 px-6 py-4">
-                          {loadingRecords === c.id ? (
-                            <div className="flex items-center gap-2 text-sm text-gray-400"><Loader2 className="w-4 h-4 animate-spin" /> Loading recipients...</div>
-                          ) : (
-                            <div>
-                              <div className="text-xs font-semibold text-gray-500 uppercase mb-2">Recipients ({campaignRecords[c.id]?.length || 0})</div>
-                              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-1.5 max-h-64 overflow-y-auto">
-                                {(campaignRecords[c.id] || []).map((r, i) => (
-                                  <div key={r.id} className="flex items-center justify-between bg-white border border-gray-100 rounded px-3 py-1.5 text-xs">
-                                    <div className="flex items-center gap-2">
-                                      <span className="text-gray-400">{i + 1}.</span>
-                                      <div>
-                                        <div className="font-medium text-gray-800">{r.recipient_name}</div>
-                                        <div className="font-mono text-gray-400">{r.recipient_phone}</div>
-                                      </div>
-                                    </div>
-                                    <span className={`px-1.5 py-0.5 rounded-full text-xs font-medium ${
-                                      r.status === 'sent' ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-600'
-                                    }`}>{r.status}</span>
-                                  </div>
-                                ))}
-                                {(campaignRecords[c.id] || []).length === 0 && (
-                                  <div className="text-sm text-gray-400">No records found</div>
-                                )}
-                              </div>
-                            </div>
-                          )}
+                            {remaining > 0 && (
+                              <button onClick={() => handleResumeCampaign(c)} disabled={resendingCampaign === c.id}
+                                className="flex items-center gap-1 text-xs text-emerald-600 hover:text-emerald-800 disabled:opacity-50 px-2 py-1 rounded hover:bg-emerald-50">
+                                {resendingCampaign === c.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+                              </button>
+                            )}
+                            <button onClick={() => setAddingRecipientsToCampaign(c)}
+                              className="flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 px-2 py-1 rounded hover:bg-blue-50">
+                              <Plus className="w-3 h-3" />
+                            </button>
+                            <button onClick={() => setEditingCampaign({ id: c.id, name: c.name })}
+                              className="flex items-center gap-1 text-xs text-gray-400 hover:text-blue-600 px-2 py-1 rounded hover:bg-blue-50">
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                          </div>
                         </td>
                       </tr>
-                    )}
-                  </React.Fragment>
-                )})}
+                      {expandedCampaignId === c.id && (
+                        <tr>
+                          <td colSpan={7} className="bg-gray-50 px-6 py-4">
+                            {loadingRecords === c.id ? (
+                              <div className="flex items-center gap-2 text-sm text-gray-400"><Loader2 className="w-4 h-4 animate-spin" /> Loading recipients...</div>
+                            ) : (
+                              <div>
+                                <div className="text-xs font-semibold text-gray-500 uppercase mb-2">Recipients ({campaignRecords[c.id]?.length || 0})</div>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-1.5 max-h-64 overflow-y-auto">
+                                  {(campaignRecords[c.id] || []).map((r, i) => (
+                                    <div key={r.id} className="flex items-center justify-between bg-white border border-gray-100 rounded px-3 py-1.5 text-xs">
+                                      <div className="flex items-center gap-2">
+                                        <span className="text-gray-400">{i + 1}.</span>
+                                        <div>
+                                          <div className="font-medium text-gray-800">{r.recipient_name}</div>
+                                          <div className="font-mono text-gray-400">{r.recipient_phone}</div>
+                                        </div>
+                                      </div>
+                                      <span className={`px-1.5 py-0.5 rounded-full text-xs font-medium ${
+                                        r.status === 'sent' ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-600'
+                                      }`}>{r.status}</span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  )
+                })}
               </tbody>
             </table>
           </div>
         </div>
       )}
 
-      {/* Edit Campaign Name Modal */}
+      {/* Edit campaign modal */}
       {editingCampaign && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-          <div className="bg-white rounded-xl shadow-xl p-6 w-full max-w-sm mx-4 space-y-4">
-            <p className="text-sm font-semibold text-gray-900">Rename Campaign</p>
-            <div>
-              <label className="text-xs font-medium text-gray-600 mb-1 block">Campaign Name</label>
-              <input value={editingCampaign.name}
-                onChange={e => setEditingCampaign(prev => prev ? { ...prev, name: e.target.value } : null)}
-                className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-nestalk-primary" />
-            </div>
-            <div className="flex gap-2 justify-end">
-              <button onClick={() => setEditingCampaign(null)}
-                className="px-4 py-2 text-sm border border-gray-300 rounded-lg hover:bg-gray-50">Cancel</button>
-              <button onClick={handleRenameCampaign} disabled={editCampaignSaving || !editingCampaign.name.trim()}
-                className="px-4 py-2 text-sm bg-nestalk-primary text-white rounded-lg hover:bg-nestalk-primary/90 disabled:opacity-50">
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+          <div className="bg-white rounded-lg shadow-lg p-6 max-w-sm">
+            <h3 className="text-lg font-semibold text-gray-900 mb-4">Rename Campaign</h3>
+            <input type="text" value={editingCampaign.name} onChange={e => setEditingCampaign({ ...editingCampaign, name: e.target.value })}
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg mb-4 text-sm focus:ring-2 focus:ring-nestalk-primary focus:border-transparent" />
+            <div className="flex gap-2">
+              <button onClick={handleRenameCampaign} disabled={editCampaignSaving}
+                className="flex-1 px-4 py-2 bg-nestalk-primary text-white rounded-lg hover:bg-nestalk-primary/90 disabled:opacity-50 text-sm font-medium">
                 {editCampaignSaving ? 'Saving...' : 'Save'}
+              </button>
+              <button onClick={() => setEditingCampaign(null)}
+                className="flex-1 px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 text-sm font-medium">
+                Cancel
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Add Recipients to Campaign Modal */}
-      {addingRecipientsToCampaign && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-          <div className="bg-white rounded-xl shadow-xl p-6 w-full max-w-2xl mx-4 space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm font-semibold text-gray-900">Add Recipients to Campaign</p>
-                <p className="text-xs text-gray-500">{addingRecipientsToCampaign.name}</p>
-              </div>
-              <button onClick={() => setAddingRecipientsToCampaign(null)} className="text-gray-400 hover:text-gray-600">
-                ✕
-              </button>
-            </div>
-
-            {/* Message editor */}
-            <div>
-              <label className="text-xs font-medium text-gray-600 mb-1 block">Message <span className="text-gray-400 font-normal">({addRecipientsMessage.length} chars)</span></label>
-              <textarea value={addRecipientsMessage} onChange={e => setAddRecipientsMessage(e.target.value)} rows={4}
-                className="w-full text-sm border border-gray-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-nestalk-primary" />
-            </div>
-
-            {/* Audience selector */}
-            <div>
-              <label className="text-xs font-medium text-gray-600 mb-2 block">Select Audience</label>
-              <div className="grid grid-cols-4 gap-2">
-                {[
-                  { value: 'staff', label: 'Staff' },
-                  { value: 'clients-placement', label: 'Clients (Placement)' },
-                  { value: 'clients-non-placement', label: 'Clients (Non-Placement)' },
-                  { value: 'bad-debt', label: 'Bad Debt' },
-                ].map(opt => {
-                  let count = 0
-                  if (opt.value === 'staff') count = allStaff.length
-                  else if (opt.value === 'clients-placement') count = allClients.filter(c => c.contact_type === 'placement' && !c.exclude_from_sms).length
-                  else if (opt.value === 'clients-non-placement') count = allClients.filter(c => c.contact_type === 'non-placement' && !c.exclude_from_sms).length
-                  else if (opt.value === 'bad-debt') count = allBadDebt.length
-
-                  return (
-                  <button key={opt.value} onClick={() => { setAddRecipientsAudience(opt.value as any); setAddRecipientsSelected(new Set()) }}
-                    className={`px-3 py-2 text-xs rounded-lg border transition-colors ${
-                      addRecipientsAudience === opt.value ? 'border-nestalk-primary bg-nestalk-primary/5 text-nestalk-primary font-medium' : 'border-gray-200 text-gray-600 hover:border-gray-300'
-                    }`}>
-                    {opt.label} <span className="text-gray-400">({count})</span>
-                  </button>
-                )})}
-              </div>
-            </div>
-
-            {/* Toggle between Select and View Selected */}
-            <div className="flex gap-2">
-              <button onClick={() => setAddRecipientsShowSelected(false)}
-                className={`flex-1 py-2 text-xs font-medium rounded-lg border transition-colors ${
-                  !addRecipientsShowSelected ? 'border-nestalk-primary bg-nestalk-primary/5 text-nestalk-primary' : 'border-gray-200 text-gray-600'
-                }`}>
-                Select Recipients ({getAvailableCount()} available)
-              </button>
-              <button onClick={() => setAddRecipientsShowSelected(true)}
-                className={`flex-1 py-2 text-xs font-medium rounded-lg border transition-colors ${
-                  addRecipientsShowSelected ? 'border-emerald-500 bg-emerald-50 text-emerald-700' : 'border-gray-200 text-gray-600'
-                }`}>
-                View Selected ({addRecipientsSelected.size})
-              </button>
-            </div>
-
-            {/* Search */}
-            {!addRecipientsShowSelected && (
-              <div className="relative">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-gray-400" />
-                <input value={addRecipientsSearch} onChange={e => setAddRecipientsSearch(e.target.value)}
-                  placeholder="Search..."
-                  className="w-full pl-8 pr-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-nestalk-primary" />
-              </div>
-            )}
-
-            {/* Recipients list */}
-            <div>
-              {!addRecipientsShowSelected ? (
-                <>
-                  <div className="flex items-center justify-between mb-2">
-                    <label className="text-xs font-medium text-gray-600">Select Recipients</label>
-                    <button onClick={() => {
-                      const list = getAddRecipientsList().filter((item: any) => !item.excluded && !item.alreadyInCampaign)
-                      setAddRecipientsSelected(prev => {
-                        const next = new Set(prev)
-                        if (list.every((item: any) => next.has(item.id))) {
-                          list.forEach((item: any) => next.delete(item.id))
-                        } else {
-                          list.forEach((item: any) => next.add(item.id))
-                        }
-                        return next
-                      })
-                    }} className="text-xs text-nestalk-primary underline">
-                      {getAddRecipientsList().filter((item: any) => !item.excluded && !item.alreadyInCampaign).every((item: any) => addRecipientsSelected.has(item.id)) ? 'Deselect all' : 'Select all available'}
-                    </button>
-                  </div>
-                  <div className="border border-gray-200 rounded-lg max-h-48 overflow-y-auto">
-                    {getAddRecipientsList().map((item: any) => (
-                      <div key={item.id} onClick={() => {
-                        if (item.excluded || item.alreadyInCampaign) return
-                        const next = new Set(addRecipientsSelected)
-                        next.has(item.id) ? next.delete(item.id) : next.add(item.id)
-                        setAddRecipientsSelected(next)
-                      }} className={`flex items-center justify-between px-3 py-2 border-b border-gray-100 last:border-0 ${
-                        item.alreadyInCampaign ? 'bg-gray-100 cursor-not-allowed opacity-50' : item.excluded ? 'bg-orange-50 cursor-not-allowed opacity-60' : 'cursor-pointer hover:bg-gray-50'
-                      } ${addRecipientsSelected.has(item.id) ? 'bg-emerald-50' : ''}`}>
-                        <div className="flex items-center gap-2">
-                          <div className={`w-3.5 h-3.5 rounded border-2 flex-shrink-0 ${
-                            addRecipientsSelected.has(item.id) ? 'border-emerald-500 bg-emerald-500' : item.alreadyInCampaign ? 'border-gray-300' : item.excluded ? 'border-orange-300' : 'border-gray-300'
-                          }`} />
-                          <span className="text-sm text-gray-900">{item.name}</span>
-                          {item.alreadyInCampaign && <span className="text-xs text-gray-500">(Already in campaign)</span>}
-                          {item.excluded && <span className="text-xs text-orange-600">(Excluded from SMS)</span>}
-                        </div>
-                        <span className="text-xs font-mono text-gray-400">{item.phone}</span>
-                      </div>
-                    ))}
-                    {getAddRecipientsList().length === 0 && (
-                      <div className="text-sm text-gray-400 text-center py-6">No contacts found</div>
-                    )}
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className="flex items-center justify-between mb-2">
-                    <label className="text-xs font-medium text-gray-600">Selected Recipients ({addRecipientsSelected.size})</label>
-                    <button onClick={() => setAddRecipientsSelected(new Set())} className="text-xs text-red-600 underline">
-                      Clear all
-                    </button>
-                  </div>
-                  <div className="border border-gray-200 rounded-lg max-h-48 overflow-y-auto">
-                    {getSelectedRecipientsList().map((item: any) => (
-                      <div key={item.id} className="flex items-center justify-between px-3 py-2 border-b border-gray-100 last:border-0 bg-emerald-50">
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm text-gray-900">{item.name}</span>
-                          {item.excluded && <span className="text-xs text-orange-600">(Excluded)</span>}
-                        </div>
-                        <button onClick={() => {
-                          const next = new Set(addRecipientsSelected)
-                          next.delete(item.id)
-                          setAddRecipientsSelected(next)
-                        }} className="text-xs text-red-600 hover:text-red-800 px-2 py-1 rounded hover:bg-red-50">
-                          Remove
-                        </button>
-                      </div>
-                    ))}
-                    {getSelectedRecipientsList().length === 0 && (
-                      <div className="text-sm text-gray-400 text-center py-6">No recipients selected</div>
-                    )}
-                  </div>
-                </>
-              )}
-            </div>
-
-            <div className="flex gap-2 justify-end">
-              <button onClick={() => setAddingRecipientsToCampaign(null)}
-                className="px-4 py-2 text-sm border border-gray-300 rounded-lg hover:bg-gray-50">Cancel</button>
-              <button onClick={handleAddRecipientsToCampaign} disabled={addRecipientsSending || addRecipientsSelected.size === 0 || !addRecipientsMessage.trim()}
-                className="px-4 py-2 text-sm bg-nestalk-primary text-white rounded-lg hover:bg-nestalk-primary/90 disabled:opacity-50 flex items-center gap-2">
-                {addRecipientsSending ? <><Loader2 className="w-4 h-4 animate-spin" /> Sending...</> : <><Send className="w-4 h-4" /> Send to {addRecipientsSelected.size}</>}
-              </button>
-            </div>
-          </div>
-        </div>
+      {/* Helper Modal */}
+      {showHelper && (
+        <CustomNumbersHelper
+          onApply={(numbers, messageText) => {
+            setCustomNumbers(numbers)
+            setMessage(messageText)
+            setShowHelper(false)
+          }}
+          onClose={() => setShowHelper(false)}
+        />
       )}
     </div>
   )
 }
 
-// ─── Tab: Contacts ───────────────────────────────────────────────────────────
+// ─── Helpers ──────────────────────────────────────────────────────────────────
 
 interface Contact {
   id: string
@@ -1821,18 +1270,16 @@ interface Contact {
   notes: string | null
   created_at: string
   exclude_from_sms: boolean
+  balance: number
 }
-
 
 function parseContactsText(raw: string): { full_name: string; phone: string | null }[] {
   return raw.split('\n')
     .map(line => line.trim())
     .filter(Boolean)
     .map(line => {
-      // Split on tab, multiple spaces, or common delimiters
       const parts = line.split(/\t|  +|,|;/).map(p => p.trim()).filter(Boolean)
       if (parts.length === 0) return null
-      // Detect which part is the phone (contains digits and +)
       const phoneIdx = parts.findIndex(p => /[\d]{7,}/.test(p.replace(/[\s+\-()]/g, '')))
       if (phoneIdx === -1) return { full_name: parts[0], phone: null }
       const phone = parts[phoneIdx].replace(/\s/g, '')
@@ -1843,10 +1290,8 @@ function parseContactsText(raw: string): { full_name: string; phone: string | nu
 }
 
 // Normalize phone to 2547XXXXXXXX for dedup comparison
-// Handles malformed +2540XXXXXXXXX (extra 0 after 254) from some imports
 const normalizePhone = (phone: string) => {
   let digits = phone.replace(/\D/g, '')
-  // Fix +2540XXXXXXXXX → 254XXXXXXXXX (extra 0 inserted)
   if (digits.startsWith('2540') && digits.length === 13) digits = '254' + digits.slice(4)
   if (digits.startsWith('254') && digits.length === 12) return digits
   if (digits.startsWith('0') && digits.length === 10) return '254' + digits.slice(1)
@@ -1861,7 +1306,7 @@ const toLocalFormat = (phone: string) => {
   return phone.replace(/\D/g, '')
 }
 
-function ContactsTab() {
+function ContactsTab({ selectedChannels }: { selectedChannels: Set<'sms' | 'whatsapp'> }) {
   const { staff } = useAuth()
   const { showToast } = useToast()
   const [contacts, setContacts] = useState<Contact[]>([])
@@ -1873,7 +1318,7 @@ function ContactsTab() {
   const [saving, setSaving] = useState(false)
   const [removingDupes, setRemovingDupes] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState<{ id: string; name: string } | null>(null)
-  const [editingContact, setEditingContact] = useState<{ id: string; full_name: string; phone: string; contact_type: string; exclude_from_sms: boolean } | null>(null)
+  const [editingContact, setEditingContact] = useState<{ id: string; full_name: string; phone: string; contact_type: string; exclude_from_sms: boolean; balance: number } | null>(null)
   const [editSaving, setEditSaving] = useState(false)
   const [typeFilter, setTypeFilter] = useState<'all' | 'placement' | 'non-placement'>('all')
   const [newContactType, setNewContactType] = useState<'placement' | 'non-placement'>('placement')
@@ -1884,7 +1329,7 @@ function ContactsTab() {
 
   const loadContacts = async () => {
     setLoading(true)
-    const { data } = await supabase.from('sms_contacts').select('id, full_name, phone, contact_type, notes, created_at, exclude_from_sms').order('full_name')
+    const { data } = await supabase.from('sms_contacts').select('id, full_name, phone, contact_type, notes, created_at, exclude_from_sms, balance').order('full_name')
     setContacts(data || [])
     setLoading(false)
   }
@@ -1955,6 +1400,7 @@ function ContactsTab() {
       phone: editingContact.phone.trim() ? toLocalFormat(editingContact.phone.trim()) : null,
       contact_type: editingContact.contact_type,
       exclude_from_sms: editingContact.exclude_from_sms,
+      balance: editingContact.balance,
     }
     const { error } = await supabase.from('sms_contacts').update(updates).eq('id', editingContact.id)
     if (error) showToast('Failed to update contact', 'error')
@@ -2127,6 +1573,7 @@ function ContactsTab() {
                 <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">Name</th>
                 <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">Phone</th>
                 <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">Type</th>
+                <th className="text-right px-4 py-3 text-xs font-semibold text-gray-600">Balance</th>
                 <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">SMS</th>
                 <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">Notes</th>
                 <th className="px-4 py-3"></th>
@@ -2151,6 +1598,11 @@ function ContactsTab() {
                       c.contact_type === 'candidate' ? 'bg-emerald-100 text-emerald-700' : 'bg-gray-100 text-gray-600'
                     }`}>{c.contact_type === 'client' ? 'placement' : c.contact_type}</span>
                   </td>
+                  <td className="px-4 py-3 text-right">
+                    <span className="px-2 py-0.5 text-xs font-semibold text-gray-800 bg-gray-100 rounded-full">
+                      Ksh {c.balance.toLocaleString()}
+                    </span>
+                  </td>
                   <td className="px-4 py-3">
                     <button onClick={() => handleToggleExclude(c.id, c.exclude_from_sms)}
                       className={`text-xs px-2 py-0.5 rounded-full transition-colors ${
@@ -2164,7 +1616,7 @@ function ContactsTab() {
                   <td className="px-4 py-3 text-xs text-gray-500 max-w-[200px] truncate">{c.notes || ''}</td>
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-1">
-                      <button onClick={() => setEditingContact({ id: c.id, full_name: c.full_name, phone: c.phone || '', contact_type: c.contact_type, exclude_from_sms: c.exclude_from_sms })}
+                      <button onClick={() => setEditingContact({ id: c.id, full_name: c.full_name, phone: c.phone || '', contact_type: c.contact_type, exclude_from_sms: c.exclude_from_sms, balance: c.balance })}
                         className="flex items-center gap-1 text-xs text-gray-400 hover:text-blue-600 transition-colors px-2 py-1 rounded hover:bg-blue-50">
                         <Pencil className="w-3.5 h-3.5" /> Edit
                       </button>
@@ -2214,6 +1666,12 @@ function ContactsTab() {
                   className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg font-mono focus:ring-2 focus:ring-nestalk-primary" />
               </div>
               <div>
+                <label className="text-xs font-medium text-gray-600 mb-1 block">Balance (Ksh)</label>
+                <input type="number" value={editingContact.balance}
+                  onChange={e => setEditingContact(prev => prev ? { ...prev, balance: parseFloat(e.target.value) || 0 } : null)}
+                  className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-nestalk-primary" />
+              </div>
+              <div>
                 <label className="text-xs font-medium text-gray-600 mb-1 block">Type</label>
                 <div className="flex gap-2">
                   {(['placement', 'non-placement'] as const).map(t => (
@@ -2259,22 +1717,147 @@ function ContactsTab() {
 
 
 
+// ─── Tab: Reports ────────────────────────────────────────────────────────────
+
+function ReportsTab({ selectedChannels }: { selectedChannels: Set<'sms' | 'whatsapp'> }) {
+  const [channel, setChannel] = useState<'sms' | 'whatsapp'>('sms')
+  const [messages, setMessages] = useState<any[]>([])
+  const [loading, setLoading] = useState(true)
+  const [search, setSearch] = useState('')
+
+  useEffect(() => {
+    loadMessages()
+  }, [channel])
+
+  const loadMessages = async () => {
+    setLoading(true)
+    const tableName = channel === 'sms' ? 'sms_logs' : 'whatsapp_logs'
+    const { data } = await supabase
+      .from(tableName)
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(500)
+    setMessages(data || [])
+    setLoading(false)
+  }
+
+  const stats = {
+    total: messages.length,
+    sent: messages.filter(m => m.status === 'sent').length,
+    failed: messages.filter(m => m.status === 'failed').length,
+    successRate: messages.length > 0 ? Math.round((messages.filter(m => m.status === 'sent').length / messages.length) * 100) : 0,
+  }
+
+  const filtered = messages.filter(m => {
+    if (!search) return true
+    return (
+      (m.recipient_name?.toLowerCase() || '').includes(search.toLowerCase()) ||
+      (m.phone_number || m.recipient_phone || '').includes(search) ||
+      (m.message_content?.toLowerCase() || '').includes(search.toLowerCase())
+    )
+  })
+
+  return (
+    <div className="space-y-6">
+      {/* Channel toggle */}
+      <div className="flex gap-3">
+        <button onClick={() => setChannel('sms')}
+          className={`flex-1 py-3 rounded-lg border text-sm font-medium transition-colors ${
+            channel === 'sms' ? 'border-nestalk-primary bg-nestalk-primary/5 text-nestalk-primary' : 'border-gray-200 text-gray-600 hover:border-gray-300'
+          }`}>
+          SMS Messages
+        </button>
+        <button onClick={() => setChannel('whatsapp')}
+          className={`flex-1 py-3 rounded-lg border text-sm font-medium transition-colors ${
+            channel === 'whatsapp' ? 'border-purple-500 bg-purple-50 text-purple-700' : 'border-gray-200 text-gray-600 hover:border-gray-300'
+          }`}>
+          WhatsApp Messages
+        </button>
+      </div>
+
+      {/* Stats */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        {[
+          { label: 'Total', value: stats.total, color: 'bg-blue-500' },
+          { label: 'Sent', value: stats.sent, color: 'bg-emerald-500' },
+          { label: 'Failed', value: stats.failed, color: 'bg-red-500' },
+          { label: 'Success Rate', value: `${stats.successRate}%`, color: 'bg-indigo-500' },
+        ].map(s => (
+          <div key={s.label} className={`${s.color} text-white rounded-lg p-4`}>
+            <div className="text-xs font-medium opacity-80">{s.label}</div>
+            <div className="text-2xl font-bold">{s.value}</div>
+          </div>
+        ))}
+      </div>
+
+      {/* Search */}
+      <div className="relative">
+        <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+        <input value={search} onChange={e => setSearch(e.target.value)}
+          placeholder="Search recipient, phone, or message..."
+          className="w-full pl-9 pr-3 py-2 text-sm border border-gray-300 rounded-lg focus:ring-2 focus:ring-nestalk-primary focus:border-transparent" />
+      </div>
+
+      {/* Messages table */}
+      <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="bg-gray-50 border-b border-gray-200">
+              <tr>
+                <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">Recipient</th>
+                <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">Phone</th>
+                <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">Message</th>
+                <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">Status</th>
+                <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">Date</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {loading ? (
+                <tr><td colSpan={5} className="text-center py-10"><Loader2 className="w-5 h-5 animate-spin text-gray-400 mx-auto" /></td></tr>
+              ) : filtered.length === 0 ? (
+                <tr><td colSpan={5} className="text-center py-10 text-gray-400 text-sm">No messages found</td></tr>
+              ) : filtered.map(msg => (
+                <tr key={msg.id} className="hover:bg-gray-50">
+                  <td className="px-4 py-3 font-medium text-gray-900">{msg.recipient_name || 'Unknown'}</td>
+                  <td className="px-4 py-3 font-mono text-xs text-gray-600">{msg.phone_number || msg.recipient_phone || '-'}</td>
+                  <td className="px-4 py-3 text-xs text-gray-700 max-w-[300px] truncate">{msg.message_content || msg.message || '-'}</td>
+                  <td className="px-4 py-3">
+                    <span className={`px-2 py-1 text-xs font-medium rounded-full ${
+                      msg.status === 'sent' ? 'bg-green-100 text-green-800' : msg.status === 'failed' ? 'bg-red-100 text-red-800' : 'bg-gray-100 text-gray-700'
+                    }`}>
+                      {msg.status}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3 text-xs text-gray-500">
+                    {new Date(msg.created_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}
+                    <div>{new Date(msg.created_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 // --- Main Component -----------------------------------------------------------
 
-type Tab = 'summary' | 'directions' | 'graduation' | 'weekly' | 'broadcast' | 'contacts'
+type Tab = 'summary' | 'directions' | 'broadcast' | 'contacts' | 'reports'
 
 const TABS: { id: Tab; label: string; icon: React.ReactNode }[] = [
   { id: 'summary', label: 'Summary', icon: <BarChart2 className="w-4 h-4" /> },
   { id: 'directions', label: 'Directions', icon: <Send className="w-4 h-4" /> },
-  { id: 'graduation', label: 'Graduation', icon: <GraduationCap className="w-4 h-4" /> },
-  { id: 'weekly', label: 'Daily Digest', icon: <MessageSquare className="w-4 h-4" /> },
   { id: 'broadcast', label: 'Broadcast', icon: <Radio className="w-4 h-4" /> },
   { id: 'contacts', label: 'Contacts', icon: <BookUser className="w-4 h-4" /> },
+  { id: 'reports', label: 'Reports', icon: <BarChart2 className="w-4 h-4" /> },
 ]
 export function SMSManagement() {
   const [activeTab, setActiveTab] = useState<Tab>('summary')
   const [logs, setLogs] = useState<SMSLog[]>([])
   const [loading, setLoading] = useState(true)
+  const [selectedChannels, setSelectedChannels] = useState<Set<'sms' | 'whatsapp'>>(new Set(['sms']))
 
   useEffect(() => { loadLogs() }, [])
 
@@ -2289,12 +1872,22 @@ export function SMSManagement() {
     setLoading(false)
   }
 
+  const toggleChannel = (channel: 'sms' | 'whatsapp') => {
+    const newChannels = new Set(selectedChannels)
+    if (newChannels.has(channel)) {
+      newChannels.delete(channel)
+    } else {
+      newChannels.add(channel)
+    }
+    setSelectedChannels(newChannels)
+  }
+
   return (
     <div className="p-4 md:p-6">
       {/* Header */}
       <div className="mb-4 md:mb-6">
-        <h1 className="text-xl md:text-2xl font-bold text-gray-900">SMS Management</h1>
-        <p className="text-sm text-gray-500">Send and track all SMS communications</p>
+        <h1 className="text-xl md:text-2xl font-bold text-gray-900">Messaging</h1>
+        <p className="text-sm text-gray-500">Send and track all communications (SMS & WhatsApp)</p>
       </div>
 
       {/* Tabs */}
@@ -2312,13 +1905,35 @@ export function SMSManagement() {
         ))}
       </div>
 
+      {/* Channel toggles - positioned on the right */}
+      {(activeTab === 'directions' || activeTab === 'broadcast') && (
+        <div className="mb-4 md:mb-6 flex justify-end">
+          <div className="inline-flex gap-4 items-center border border-gray-200 rounded-lg px-4 py-2.5 bg-white">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-medium text-gray-600">SMS</span>
+              <button onClick={() => toggleChannel('sms')}
+                className={`h-6 w-12 rounded-full transition-colors flex-shrink-0 ${
+                  selectedChannels.has('sms') ? 'bg-green-500' : 'bg-gray-300'
+                }`} />
+            </div>
+            <div className="w-px h-5 bg-gray-200" />
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-medium text-gray-600">WhatsApp</span>
+              <button onClick={() => toggleChannel('whatsapp')}
+                className={`h-6 w-12 rounded-full transition-colors flex-shrink-0 ${
+                  selectedChannels.has('whatsapp') ? 'bg-green-500' : 'bg-gray-300'
+                }`} />
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Content */}
-      {activeTab === 'summary' && <SummaryTab logs={logs} onRefresh={loadLogs} loading={loading} />}
-      {activeTab === 'directions' && <DirectionsTab onRefresh={loadLogs} />}
-      {activeTab === 'graduation' && <GraduationTab onRefresh={loadLogs} />}
-      {activeTab === 'weekly' && <WeeklyTab onRefresh={loadLogs} />}
-      {activeTab === 'broadcast' && <BroadcastTab onRefresh={loadLogs} />}
-      {activeTab === 'contacts' && <ContactsTab />}
+      {activeTab === 'summary' && <SummaryTab logs={logs} onRefresh={loadLogs} loading={loading} selectedChannels={selectedChannels} />}
+      {activeTab === 'directions' && <DirectionsTab onRefresh={loadLogs} selectedChannels={selectedChannels} toggleChannel={toggleChannel} />}
+      {activeTab === 'broadcast' && <BroadcastTab onRefresh={loadLogs} selectedChannels={selectedChannels} toggleChannel={toggleChannel} />}
+      {activeTab === 'contacts' && <ContactsTab selectedChannels={selectedChannels} />}
+      {activeTab === 'reports' && <ReportsTab selectedChannels={selectedChannels} />}
     </div>
   )
 }

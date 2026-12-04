@@ -9,42 +9,51 @@ interface SMSRequest {
   messageType: 'interview_reminder' | 'welcome' | 'notification' | 'bulk' | 'xtras_booking_confirmation'
   messageContent: string
   sentBy: string
-}
-
-interface CelecomResponse {
-  responses: Array<{
-    'respose-code': number
-    'response-description': string
-    mobile: string
-    messageid?: number
-    networkid?: string
-  }>
+  source?: string
 }
 
 class SMSService {
-  private apiKey = import.meta.env.VITE_CELECOM_API_KEY
-  private partnerID = import.meta.env.VITE_CELECOM_PARTNER_ID
-  private endpoint = 'https://isms.celcomafrica.com/api/services/sendsms/'
-  private balanceEndpoint = 'https://isms.celcomafrica.com/api/services/getbalance/'
-
-  private formatPhoneNumber(phone: string): string {
-    return phone.replace('+', '')
-  }
+  private supabaseUrl = import.meta.env.VITE_SUPABASE_URL
+  private supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY
 
   async sendSMS(request: SMSRequest): Promise<{ success: boolean; logId: string; error?: string }> {
     try {
-      // Call our Supabase Edge Function instead of TextSMS directly
-      const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/send-sms`, {
+      // Get user's JWT token from session
+      const { data: { session }, error: sessionError } = await supabase.auth.getSession()
+      
+      if (sessionError || !session?.access_token) {
+        return {
+          success: false,
+          logId: '',
+          error: 'User not authenticated'
+        }
+      }
+
+      // Call Edge Function to send SMS server-side
+      const response = await fetch(`${this.supabaseUrl}/functions/v1/send-sms`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
+          'Authorization': `Bearer ${session.access_token}`,
         },
-        body: JSON.stringify(request)
+        body: JSON.stringify({
+          recipientType: request.recipientType,
+          recipientId: request.recipientId,
+          recipientName: request.recipientName,
+          phoneNumber: request.phoneNumber,
+          messageType: request.messageType,
+          messageContent: request.messageContent,
+          sentBy: request.sentBy,
+          source: request.source || 'messaging_service'
+        })
       })
 
       const result = await response.json()
-      return result
+      return {
+        success: result.success,
+        logId: result.logId || '',
+        error: result.error
+      }
 
     } catch (error) {
       console.error('SMS Service Error:', error)
@@ -58,11 +67,11 @@ class SMSService {
 
   async getAccountBalance(): Promise<{ balance?: number; error?: string }> {
     try {
-      const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/send-sms/balance`, {
+      const response = await fetch(`${this.supabaseUrl}/functions/v1/send-sms/balance`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
+          'Authorization': `Bearer ${this.supabaseAnonKey}`,
         }
       })
 
@@ -202,57 +211,17 @@ Location: ${location}`
         clientLocation
       )
 
-      // Create SMS log entry directly in database first
-      const { data: logData, error: logError } = await supabase
-        .from('sms_logs')
-        .insert({
-          recipient_type: 'xtras',
-          recipient_id: booking.id,
-          recipient_name: clientName,
-          phone_number: confirmationPhoneNumber,
-          message_type: 'xtras_booking_confirmation',
-          message_content: messageContent,
-          sent_by: sentBy || null,
-          status: 'pending'
-        })
-        .select()
-        .single()
-
-      if (logError) {
-        console.error('Failed to create SMS log for Xtras booking:', logError.message)
-        // Don't fail the booking confirmation if logging fails
-        return {
-          success: false,
-          logId: '',
-          error: 'Failed to log SMS attempt'
-        }
-      }
-
-      // Send SMS via Supabase Edge Function
-      const response = await fetch(`${import.meta.env.VITE_SUPABASE_URL}/functions/v1/send-sms`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
-        },
-        body: JSON.stringify({
-          recipientType: 'xtras',
-          recipientId: booking.id,
-          recipientName: clientName,
-          phoneNumber: confirmationPhoneNumber,
-          messageType: 'xtras_booking_confirmation',
-          messageContent: messageContent,
-          sentBy: sentBy || null
-        })
+      // Send SMS via Edge Function
+      return await this.sendSMS({
+        recipientType: 'xtras',
+        recipientId: booking.id,
+        recipientName: clientName,
+        phoneNumber: confirmationPhoneNumber,
+        messageType: 'xtras_booking_confirmation',
+        messageContent: messageContent,
+        sentBy: sentBy || ''
       })
 
-      const result = await response.json()
-
-      return {
-        success: result.success,
-        logId: result.logId || logData.id,
-        error: result.error
-      }
     } catch (error) {
       console.error('Xtras SMS Service Error:', error)
       return {

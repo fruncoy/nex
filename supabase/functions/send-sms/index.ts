@@ -1,72 +1,89 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
+// Allowed origins - restrict CORS to only your domains
+const ALLOWED_ORIGINS = [
+  'https://nestara.vercel.app',
+  'https://app.nestara.co.ke',
+  'http://localhost:5173', // dev only - remove in production
+]
+
+const getCorsHeaders = (origin: string) => ({
+  'Access-Control-Allow-Origin': ALLOWED_ORIGINS.includes(origin) ? origin : '',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-}
+})
 
 serve(async (req) => {
+  const origin = req.headers.get('origin') || ''
+  const corsHeaders = getCorsHeaders(origin)
+
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders })
   }
 
-  const url = new URL(req.url)
-  
-  // Handle balance check
-  if (url.pathname.endsWith('/balance')) {
-    try {
-      const balanceResponse = await fetch('https://isms.celcomafrica.com/api/services/getbalance/', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          apikey: Deno.env.get('CELECOM_API_KEY'),
-          partnerID: Deno.env.get('CELECOM_PARTNER_ID')
-        })
-      })
-
-      const result = await balanceResponse.json()
-      
+  try {
+    // Check authorization header
+    const authHeader = req.headers.get('authorization')
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
       return new Response(
-        JSON.stringify({
-          balance: parseFloat(result.balance) || 0
-        }),
-        {
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-          status: 200,
-        },
-      )
-    } catch (error) {
-      return new Response(
-        JSON.stringify({ error: 'Failed to fetch balance' }),
-        {
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-          status: 500,
-        },
+        JSON.stringify({ success: false, error: 'Unauthorized' }),
+        { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 401 }
       )
     }
-  }
 
-  // Handle SMS sending
-  try {
+    const token = authHeader.slice(7)
+    
+    // Verify user token via Supabase
+    const supabaseAdminClient = createClient(
+      Deno.env.get('SUPABASE_URL') ?? '',
+      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
+    )
+    
+    const { data: { user }, error: authError } = await supabaseAdminClient.auth.admin.getUserById(token)
+    
+    if (authError || !user) {
+      return new Response(
+        JSON.stringify({ success: false, error: 'Invalid or expired token' }),
+        { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 401 }
+      )
+    }
+
     const { 
-      recipientType, 
-      recipientId, 
+      recipientType,
+      recipientId,
       recipientName, 
       phoneNumber, 
-      messageType, 
       messageContent, 
-      sentBy 
+      messageType,
+      sentBy,
+      source
     } = await req.json()
+
+    // Validate required fields
+    if (!recipientType || !recipientName || !phoneNumber || !messageContent) {
+      return new Response(
+        JSON.stringify({ success: false, error: 'Missing required fields' }),
+        { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 400 }
+      )
+    }
 
     const supabaseClient = createClient(
       Deno.env.get('SUPABASE_URL') ?? '',
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
     )
 
-    // Create SMS log entry
+    const apiKey = Deno.env.get('CELECOM_API_KEY')
+    const partnerID = Deno.env.get('CELECOM_PARTNER_ID')
+    const endpoint = 'https://isms.celcomafrica.com/api/services/sendsms/'
+
+    if (!apiKey || !partnerID) {
+      return new Response(
+        JSON.stringify({ success: false, logId: '', error: 'SMS credentials not configured' }),
+        { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 500 }
+      )
+    }
+
+    // Create SMS log entry first
     const { data: logData, error: logError } = await supabaseClient
       .from('sms_logs')
       .insert({
@@ -77,22 +94,27 @@ serve(async (req) => {
         message_type: messageType,
         message_content: messageContent,
         sent_by: sentBy,
+        source: source || 'api',
         status: 'pending'
       })
       .select()
       .single()
 
-    if (logError) throw new Error('Failed to create SMS log')
+    if (logError) {
+      console.error('Failed to create SMS log:', logError)
+      return new Response(
+        JSON.stringify({ success: false, logId: '', error: 'Failed to log SMS' }),
+        { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 500 }
+      )
+    }
 
-    // Send SMS via Celecom API
-    const smsResponse = await fetch('https://isms.celcomafrica.com/api/services/sendsms/', {
+    // Send SMS via Celecom
+    const smsResponse = await fetch(endpoint, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        apikey: Deno.env.get('CELECOM_API_KEY'),
-        partnerID: Deno.env.get('CELECOM_PARTNER_ID'),
+        apikey: apiKey,
+        partnerID: partnerID,
         message: messageContent,
         shortcode: 'NESTARA',
         mobile: phoneNumber.replace('+', ''),
@@ -101,13 +123,31 @@ serve(async (req) => {
     })
 
     const result = await smsResponse.json()
-    const smsResult = result.responses[0]
+    const smsResult = result.responses?.[0]
+
+    if (!smsResult) {
+      // Update log with error
+      await supabaseClient
+        .from('sms_logs')
+        .update({
+          status: 'failed',
+          api_response: JSON.stringify(result)
+        })
+        .eq('id', logData.id)
+
+      return new Response(
+        JSON.stringify({ success: false, logId: logData.id, error: 'Invalid response from SMS provider' }),
+        { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 400 }
+      )
+    }
+
+    const isSuccess = smsResult['response-code'] === 200
 
     // Update SMS log with response
     await supabaseClient
       .from('sms_logs')
       .update({
-        status: smsResult['response-code'] === 200 ? 'sent' : 'failed',
+        status: isSuccess ? 'sent' : 'failed',
         api_response: JSON.stringify(result),
         message_id: smsResult.messageid?.toString(),
         network_id: smsResult.networkid,
@@ -118,27 +158,18 @@ serve(async (req) => {
 
     return new Response(
       JSON.stringify({
-        success: smsResult['response-code'] === 200,
+        success: isSuccess,
         logId: logData.id,
-        error: smsResult['response-code'] !== 200 ? smsResult['response-description'] : undefined
+        error: !isSuccess ? smsResult['response-description'] : undefined
       }),
-      {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        status: 200,
-      },
+      { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 200 }
     )
 
   } catch (error) {
+    console.error('SMS send error:', error)
     return new Response(
-      JSON.stringify({ 
-        success: false, 
-        logId: '', 
-        error: error.message 
-      }),
-      {
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-        status: 500,
-      },
+      JSON.stringify({ success: false, logId: '', error: error.message }),
+      { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 500 }
     )
   }
 })

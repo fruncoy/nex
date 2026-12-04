@@ -2,12 +2,15 @@
 import * as XLSX from 'xlsx'
 import { supabase } from '../lib/supabase'
 import { smsService } from '../services/smsService'
+import { sendWhatsApp } from '../lib/messagingService'
 import { useAuth } from '../contexts/AuthContext'
 import { useToast } from '../contexts/ToastContext'
 import {
   Search, Plus, Trash2, Pencil, Send, Loader2, Upload,
   FileSpreadsheet, X, CheckCircle, XCircle, MessageSquare, Users
 } from 'lucide-react'
+import { MultiChannelComposer } from '../components/ui/MultiChannelComposer'
+import { Toggle } from '../components/ui/Toggle'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -369,11 +372,31 @@ function ProfilesTab({ records, loading, onRefresh }: {
           </div>
         </div>
       )}
+
+      {/* Send Message Section */}
+      {editRecord && (
+        <div className="mt-6 border-t pt-6">
+          <div className="mb-4">
+            <h3 className="text-lg font-semibold text-gray-900">Send Payment Reminder</h3>
+            <p className="text-sm text-gray-600 mt-1">Send via WhatsApp and/or SMS to {editRecord.full_name}</p>
+          </div>
+          <MultiChannelComposer
+            recipientName={editRecord.full_name}
+            phoneNumber={editRecord.phone || ''}
+            recipientId={editRecord.id}
+            recipientType="training_lead"
+            messageType="payment-reminder"
+            onMessageSent={() => {
+              showToast('Message sent successfully', 'success')
+            }}
+          />
+        </div>
+      )}
     </div>
   )
 }
 
-// ─── SMS Tab ──────────────────────────────────────────────────────────────────
+// ─── Message Tab ──────────────────────────────────────────────────────────────
 
 interface BatchLog {
   id: string
@@ -383,12 +406,20 @@ interface BatchLog {
   failed_count: number
   recipients_count: number
   created_by: string
-  records: { name: string; phone: string; status: 'sent' | 'failed' }[]
+  channels: ('sms' | 'whatsapp')[]
+  records: { name: string; phone: string; status: 'sent' | 'failed'; channel: 'sms' | 'whatsapp' }[]
 }
 
-function SmsTab({ records }: { records: BadDebtRecord[] }) {
+// ─── Logging Helpers ──────────────────────────────────────────────────────────
+
+// Logging is now handled by Edge Functions, no need for client-side logging helpers
+
+function MessageTab({ records }: { records: BadDebtRecord[] }) {
   const { staff } = useAuth()
   const { showToast } = useToast()
+
+  // Channel selection
+  const [selectedChannels, setSelectedChannels] = useState<Set<'sms' | 'whatsapp'>>(new Set(['sms']))
 
   // Compose
   const [customMsg, setCustomMsg] = useState('')
@@ -396,7 +427,7 @@ function SmsTab({ records }: { records: BadDebtRecord[] }) {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [sending, setSending] = useState(false)
 
-  // Single SMS
+  // Single message
   const [singleTarget, setSingleTarget] = useState<BadDebtRecord | null>(null)
   const [singleMsg, setSingleMsg] = useState('')
   const [singleSending, setSingleSending] = useState(false)
@@ -416,37 +447,100 @@ function SmsTab({ records }: { records: BadDebtRecord[] }) {
 
   const loadBatches = async () => {
     setLoadingBatches(true)
-    const { data } = await supabase
-      .from('sms_campaigns')
+    
+    // Get SMS logs from last 24 hours (more recent messages from BadDebt tab)
+    const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
+    const { data: smsLogs } = await supabase
+      .from('sms_logs')
       .select('*')
-      .eq('campaign_type', 'bad_debt')
-      .order('created_at', { ascending: false })
-      .limit(20)
-    if (!data) { setBatches([]); setLoadingBatches(false); return }
-    // Enrich with records
-    const enriched = await Promise.all(data.map(async (c: any) => {
-      const { data: recs } = await supabase
-        .from('sms_records')
-        .select('recipient_name, recipient_phone, status')
-        .eq('campaign_id', c.id)
-      return {
-        id: c.id,
-        sent_at: c.created_at,
-        message: c.message,
-        sent_count: c.sent_count || 0,
-        failed_count: c.failed_count || 0,
-        recipients_count: c.recipients_count || 0,
-        created_by: c.created_by,
-        records: (recs || []).map((r: any) => ({ name: r.recipient_name, phone: r.recipient_phone, status: r.status })),
+      .gte('sent_at', oneDayAgo)
+      .order('sent_at', { ascending: false })
+      .limit(50)
+    
+    // Get WhatsApp logs from last 24 hours
+    const { data: whatsappLogs } = await supabase
+      .from('whatsapp_logs')
+      .select('*')
+      .gte('sent_at', oneDayAgo)
+      .order('sent_at', { ascending: false })
+      .limit(50)
+
+    // Combine and group by date/batch
+    const allLogs = [
+      ...(smsLogs || []).map(log => ({
+        ...log,
+        channel: 'sms',
+        type: 'sms_logs'
+      })),
+      ...(whatsappLogs || []).map(log => ({
+        ...log,
+        channel: 'whatsapp',
+        type: 'whatsapp_logs'
+      }))
+    ].sort((a, b) => new Date(b.sent_at).getTime() - new Date(a.sent_at).getTime())
+
+    // Group by sent_at (rounded to nearest minute) and recipient_type
+    const grouped = new Map<string, any>()
+    
+    allLogs.forEach(log => {
+      const sentTime = new Date(log.sent_at)
+      const key = `${sentTime.toISOString().slice(0, 16)}_${log.sent_by}`
+      
+      if (!grouped.has(key)) {
+        grouped.set(key, {
+          id: key,
+          sent_at: log.sent_at,
+          message: log.message_content,
+          created_by: log.sent_by,
+          channels: new Set(),
+          records: [],
+          sent_count: 0,
+          failed_count: 0,
+          recipients_count: 0
+        })
       }
-    }))
+      
+      const batch = grouped.get(key)!
+      batch.channels.add(log.channel)
+      batch.records.push({
+        name: log.recipient_name,
+        phone: log.phone_number,
+        status: log.status,
+        channel: log.channel
+      })
+      
+      if (log.status === 'sent') {
+        batch.sent_count++
+      } else {
+        batch.failed_count++
+      }
+      batch.recipients_count++
+    })
+
+    // Convert to array and sort by time
+    const enriched = Array.from(grouped.values())
+      .map(b => ({
+        ...b,
+        channels: Array.from(b.channels)
+      }))
+      .sort((a, b) => new Date(b.sent_at).getTime() - new Date(a.sent_at).getTime())
+
     setBatches(enriched)
     setLoadingBatches(false)
   }
 
-  // Bulk send
+  const toggleChannel = (channel: 'sms' | 'whatsapp') => {
+    const next = new Set(selectedChannels)
+    if (next.has(channel)) {
+      next.delete(channel)
+    } else {
+      next.add(channel)
+    }
+    // Ensure at least one channel is selected
+    if (next.size > 0) setSelectedChannels(next)
+  }
   const handleBulkSend = async () => {
-    if (!selectedRecords.length || !customMsg.trim()) return
+    if (!selectedRecords.length || !customMsg.trim() || selectedChannels.size === 0) return
     setSending(true)
 
     // Create campaign
@@ -457,27 +551,49 @@ function SmsTab({ records }: { records: BadDebtRecord[] }) {
       recipients_count: selectedRecords.length,
       status: 'sending',
       created_by: staff?.name || 'System',
+      channels: Array.from(selectedChannels),
     }).select().single()
 
     let success = 0, failed = 0
     for (const r of selectedRecords) {
       const msg = applyVars(customMsg, r)
       const phone = formatPhone(r.phone!)
-      const result = await smsService.sendSMS({
-        recipientType: 'client', recipientId: r.id, recipientName: r.full_name,
-        phoneNumber: phone, messageType: 'broadcast', messageContent: msg, sentBy: staff?.id || '',
-      })
-      if (campaign) {
-        await supabase.from('sms_records').insert({
-          campaign_id: campaign.id,
-          recipient_name: r.full_name,
-          recipient_phone: phone,
-          message: msg,
-          status: result.success ? 'sent' : 'failed',
-          error_message: result.error || null,
-        })
+
+      // Send via each selected channel
+      for (const channel of selectedChannels) {
+        try {
+          let result
+          if (channel === 'sms') {
+            result = await smsService.sendSMS({
+              recipientType: 'client', recipientId: r.id, recipientName: r.full_name,
+              phoneNumber: phone, messageType: 'broadcast', messageContent: msg, sentBy: staff?.id || '', source: 'bad_debt',
+            })
+          } else {
+            result = await sendWhatsApp(r.full_name, phone, msg, {
+              recipientType: 'client',
+              recipientId: r.id,
+              messageType: 'broadcast',
+              source: 'bad_debt'
+            })
+          }
+
+          if (campaign) {
+            await supabase.from('sms_records').insert({
+              campaign_id: campaign.id,
+              recipient_name: r.full_name,
+              recipient_phone: phone,
+              message: msg,
+              channel: channel,
+              status: result.success ? 'sent' : 'failed',
+              error_message: result.error || null,
+            })
+          }
+          result.success ? success++ : failed++
+        } catch (err) {
+          failed++
+          console.error(`Failed to send ${channel}:`, err)
+        }
       }
-      result.success ? success++ : failed++
     }
 
     if (campaign) {
@@ -486,7 +602,7 @@ function SmsTab({ records }: { records: BadDebtRecord[] }) {
       }).eq('id', campaign.id)
     }
 
-    showToast(`Sent ${success}/${selectedRecords.length}`, success > 0 ? 'success' : 'error')
+    showToast(`Sent ${success}/${selectedRecords.length * selectedChannels.size}`, success > 0 ? 'success' : 'error')
     setSending(false)
     loadBatches()
   }
@@ -498,7 +614,7 @@ function SmsTab({ records }: { records: BadDebtRecord[] }) {
   }
 
   const handleSingleSend = async () => {
-    if (!singleTarget || !singleMsg.trim() || !singleTarget.phone) return
+    if (!singleTarget || !singleMsg.trim() || !singleTarget.phone || selectedChannels.size === 0) return
     setSingleSending(true)
     const phone = formatPhone(singleTarget.phone)
 
@@ -509,24 +625,55 @@ function SmsTab({ records }: { records: BadDebtRecord[] }) {
       recipients_count: 1,
       status: 'sending',
       created_by: staff?.name || 'System',
+      channels: Array.from(selectedChannels),
     }).select().single()
 
-    const result = await smsService.sendSMS({
-      recipientType: 'client', recipientId: singleTarget.id, recipientName: singleTarget.full_name,
-      phoneNumber: phone, messageType: 'broadcast', messageContent: singleMsg, sentBy: staff?.id || '',
-    })
+    let success = 0, failed = 0
+
+    // Send via each selected channel
+    for (const channel of selectedChannels) {
+      try {
+        let result
+        if (channel === 'sms') {
+          result = await smsService.sendSMS({
+            recipientType: 'client', recipientId: singleTarget.id, recipientName: singleTarget.full_name,
+            phoneNumber: phone, messageType: 'broadcast', messageContent: singleMsg, sentBy: staff?.id || '', source: 'bad_debt',
+          })
+        } else {
+          result = await sendWhatsApp(singleTarget.full_name, phone, singleMsg, {
+            recipientType: 'client',
+            recipientId: singleTarget.id,
+            messageType: 'broadcast',
+            source: 'bad_debt'
+          })
+        }
+
+        if (campaign) {
+          await supabase.from('sms_records').insert({
+            campaign_id: campaign.id,
+            recipient_name: singleTarget.full_name,
+            recipient_phone: phone,
+            message: singleMsg,
+            channel: channel,
+            status: result.success ? 'sent' : 'failed',
+            error_message: result.error || null,
+          })
+        }
+        result.success ? success++ : failed++
+      } catch (err) {
+        failed++
+        console.error(`Failed to send ${channel}:`, err)
+      }
+    }
 
     if (campaign) {
-      await supabase.from('sms_records').insert({
-        campaign_id: campaign.id, recipient_name: singleTarget.full_name, recipient_phone: phone,
-        message: singleMsg, status: result.success ? 'sent' : 'failed', error_message: result.error || null,
-      })
       await supabase.from('sms_campaigns').update({
-        status: 'completed', sent_count: result.success ? 1 : 0, failed_count: result.success ? 0 : 1, sent_at: new Date().toISOString(),
+        status: 'completed', sent_count: success, failed_count: failed, sent_at: new Date().toISOString(),
       }).eq('id', campaign.id)
     }
 
-    showToast(result.success ? 'SMS sent' : `Failed: ${result.error}`, result.success ? 'success' : 'error')
+    const channels = Array.from(selectedChannels).join(' + ')
+    showToast(success > 0 ? `Sent via ${channels}` : `Failed: ${failed} error${failed !== 1 ? 's' : ''}`, success > 0 ? 'success' : 'error')
     setSingleSending(false)
     setSingleTarget(null)
     loadBatches()
@@ -534,6 +681,48 @@ function SmsTab({ records }: { records: BadDebtRecord[] }) {
 
   return (
     <div className="space-y-6">
+      {/* ── Channel Selection ──────────────────────────────────────────── */}
+      <div className="flex justify-end">
+        <div className="inline-flex gap-4 items-center border border-gray-200 rounded-lg px-4 py-2.5">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium text-gray-600">SMS</span>
+            <Toggle
+              checked={selectedChannels.has('sms')}
+              onChange={(checked) => {
+                const next = new Set(selectedChannels)
+                if (checked) {
+                  next.add('sms')
+                } else {
+                  next.delete('sms')
+                }
+                if (next.size > 0) setSelectedChannels(next)
+              }}
+            />
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium text-gray-600">WhatsApp</span>
+            <Toggle
+              checked={selectedChannels.has('whatsapp')}
+              onChange={(checked) => {
+                const next = new Set(selectedChannels)
+                if (checked) {
+                  next.add('whatsapp')
+                } else {
+                  next.delete('whatsapp')
+                }
+                if (next.size > 0) setSelectedChannels(next)
+              }}
+            />
+          </div>
+
+          {/* Status Text */}
+          <span className="text-xs text-gray-500 border-l border-gray-200 pl-3">
+            Sent via {Array.from(selectedChannels).map(c => c === 'sms' ? 'SMS' : 'WhatsApp').join(' + ')}
+          </span>
+        </div>
+      </div>
+
       {/* ── Compose & Send ────────────────────────────────────────────── */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Left: compose */}
@@ -551,6 +740,28 @@ function SmsTab({ records }: { records: BadDebtRecord[] }) {
               className="w-full text-sm border border-gray-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-nestalk-primary" />
             <p className="text-xs text-gray-400 mt-1">Variables: <span className="font-mono">{'{name}'} {'{fullname}'} {'{owed}'} {'{total}'} {'{paid}'}</span></p>
           </div>
+
+          {/* Preview for all selected contacts */}
+          {selectedIds.size > 0 && customMsg.trim() && (
+            <div className="border border-gray-200 rounded-lg p-4 bg-gray-50">
+              <p className="text-xs font-semibold text-gray-600 mb-3">Preview for Selected Recipients ({selectedIds.size})</p>
+              <div className="space-y-2 max-h-48 overflow-y-auto">
+                {Array.from(selectedIds).slice(0, 5).map((id, idx) => {
+                  const record = filteredRecords.find(r => r.id === id)
+                  if (!record) return null
+                  return (
+                    <div key={id} className="bg-white border border-gray-200 rounded p-2.5 text-xs">
+                      <div className="font-medium text-gray-700 mb-1">{record.full_name}</div>
+                      <div className="text-gray-700 whitespace-pre-wrap leading-relaxed">{applyVars(customMsg, record)}</div>
+                    </div>
+                  )
+                })}
+                {selectedIds.size > 5 && (
+                  <div className="text-xs text-gray-500 text-center py-2">... and {selectedIds.size - 5} more</div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Right: recipients */}
@@ -586,7 +797,7 @@ function SmsTab({ records }: { records: BadDebtRecord[] }) {
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-semibold text-red-600">KES {owed.toLocaleString()}</span>
-                    <button onClick={() => openSingle(r)} title="Send single SMS"
+                    <button onClick={() => openSingle(r)} title="Send single message"
                       className="text-gray-400 hover:text-orange-600 transition-colors p-1 rounded hover:bg-orange-50">
                       <Send className="w-3.5 h-3.5" />
                     </button>
@@ -595,7 +806,7 @@ function SmsTab({ records }: { records: BadDebtRecord[] }) {
               )
             })}
           </div>
-          <button onClick={handleBulkSend} disabled={sending || selectedIds.size === 0 || !customMsg.trim()}
+          <button onClick={handleBulkSend} disabled={sending || selectedIds.size === 0 || !customMsg.trim() || selectedChannels.size === 0}
             className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-orange-600 text-white rounded-lg hover:bg-orange-700 disabled:opacity-50 text-sm font-medium">
             {sending ? <><Loader2 className="w-4 h-4 animate-spin" /> Sending...</> : <><Send className="w-4 h-4" /> Send to {selectedIds.size} Recipient{selectedIds.size !== 1 ? 's' : ''}</>}
           </button>
@@ -615,6 +826,7 @@ function SmsTab({ records }: { records: BadDebtRecord[] }) {
               <thead className="bg-gray-50 border-b border-gray-200">
                 <tr>
                   <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">Batch</th>
+                  <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">Channel</th>
                   <th className="text-left px-4 py-3 text-xs font-semibold text-gray-600">Message</th>
                   <th className="text-center px-4 py-3 text-xs font-semibold text-gray-600">Sent</th>
                   <th className="text-center px-4 py-3 text-xs font-semibold text-gray-600">Failed</th>
@@ -627,6 +839,7 @@ function SmsTab({ records }: { records: BadDebtRecord[] }) {
                   <React.Fragment key={b.id}>
                     <tr className="hover:bg-gray-50 cursor-pointer" onClick={() => setExpandedBatch(expandedBatch === b.id ? null : b.id)}>
                       <td className="px-4 py-3 font-medium text-gray-900 max-w-[160px] truncate">{b.recipients_count === 1 ? 'Single' : 'Bulk'} · {b.recipients_count}</td>
+                      <td className="px-4 py-3"><span className="text-xs inline-flex gap-1">{b.channels.map(c => <span key={c} className="px-2 py-0.5 bg-blue-100 text-blue-700 rounded text-xs font-medium">{c === 'sms' ? 'SMS' : 'WhatsApp'}</span>)}</span></td>
                       <td className="px-4 py-3 text-xs text-gray-500 max-w-[220px] truncate" title={b.message}>{b.message}</td>
                       <td className="text-center px-4 py-3 text-emerald-700 font-semibold">{b.sent_count}/{b.recipients_count}</td>
                       <td className="text-center px-4 py-3 text-red-600">{b.failed_count}</td>
@@ -635,7 +848,7 @@ function SmsTab({ records }: { records: BadDebtRecord[] }) {
                     </tr>
                     {expandedBatch === b.id && b.records.length > 0 && (
                       <tr>
-                        <td colSpan={6} className="bg-gray-50 px-6 py-4">
+                        <td colSpan={7} className="bg-gray-50 px-6 py-4">
                           <div className="text-xs font-semibold text-gray-500 uppercase mb-2">Recipients ({b.records.length})</div>
                           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-1.5 max-h-48 overflow-y-auto">
                             {b.records.map((r, i) => (
@@ -643,6 +856,7 @@ function SmsTab({ records }: { records: BadDebtRecord[] }) {
                                 <div>
                                   <div className="font-medium text-gray-800">{r.name}</div>
                                   <div className="font-mono text-gray-400">{r.phone}</div>
+                                  <div className="text-gray-500 mt-0.5">{r.channel.toUpperCase()}</div>
                                 </div>
                                 <span className={`flex items-center gap-1 px-1.5 py-0.5 rounded-full text-xs font-medium ${r.status === 'sent' ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-600'}`}>
                                   {r.status === 'sent' ? <CheckCircle className="w-3 h-3" /> : <XCircle className="w-3 h-3" />}
@@ -662,17 +876,56 @@ function SmsTab({ records }: { records: BadDebtRecord[] }) {
         )}
       </div>
 
-      {/* ── Single SMS Modal ─────────────────────────────────────────── */}
+      {/* ── Single Message Modal ─────────────────────────────────────────── */}
       {singleTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
           <div className="bg-white rounded-xl shadow-xl p-6 w-full max-w-lg mx-4 space-y-4">
             <div className="flex items-center justify-between">
               <div>
-                <p className="text-sm font-semibold text-gray-900">Send SMS</p>
+                <p className="text-sm font-semibold text-gray-900">Send Message</p>
                 <p className="text-xs text-gray-400">To: {singleTarget.full_name} · {singleTarget.phone}</p>
               </div>
               <button onClick={() => setSingleTarget(null)}><X className="w-4 h-4 text-gray-400" /></button>
             </div>
+            
+            {/* Channel selection in modal */}
+            <div className="bg-gray-50 border border-gray-200 rounded-lg p-4">
+              <p className="text-xs font-semibold text-gray-600 mb-3">Send via:</p>
+              <div className="flex items-center gap-6">
+                <div className="flex items-center gap-3">
+                  <span className="text-sm font-medium text-gray-700">SMS</span>
+                  <Toggle
+                    checked={selectedChannels.has('sms')}
+                    onChange={(checked) => {
+                      const next = new Set(selectedChannels)
+                      if (checked) {
+                        next.add('sms')
+                      } else {
+                        next.delete('sms')
+                      }
+                      if (next.size > 0) setSelectedChannels(next)
+                    }}
+                  />
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <span className="text-sm font-medium text-gray-700">WhatsApp</span>
+                  <Toggle
+                    checked={selectedChannels.has('whatsapp')}
+                    onChange={(checked) => {
+                      const next = new Set(selectedChannels)
+                      if (checked) {
+                        next.add('whatsapp')
+                      } else {
+                        next.delete('whatsapp')
+                      }
+                      if (next.size > 0) setSelectedChannels(next)
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+
             <div>
               <div className="flex items-center justify-between mb-1">
                 <span className="text-xs font-semibold text-gray-600">Message</span>
@@ -685,7 +938,7 @@ function SmsTab({ records }: { records: BadDebtRecord[] }) {
             </div>
             <div className="flex gap-2 justify-end">
               <button onClick={() => setSingleTarget(null)} className="px-4 py-2 text-sm border border-gray-300 rounded-lg hover:bg-gray-50">Close</button>
-              <button onClick={handleSingleSend} disabled={singleSending || !singleMsg.trim()}
+              <button onClick={handleSingleSend} disabled={singleSending || !singleMsg.trim() || selectedChannels.size === 0}
                 className="flex items-center gap-2 px-4 py-2 text-sm bg-orange-600 text-white rounded-lg hover:bg-orange-700 disabled:opacity-50">
                 {singleSending ? <><Loader2 className="w-4 h-4 animate-spin" /> Sending...</> : <><Send className="w-4 h-4" /> Send</>}
               </button>
@@ -698,7 +951,7 @@ function SmsTab({ records }: { records: BadDebtRecord[] }) {
 }
 
 export function BadDebt() {
-  const [tab, setTab] = useState<'profiles' | 'sms'>('profiles')
+  const [tab, setTab] = useState<'profiles' | 'messages'>('profiles')
   const [records, setRecords] = useState<BadDebtRecord[]>([])
   const [loading, setLoading] = useState(true)
 
@@ -723,7 +976,7 @@ export function BadDebt() {
       <div className="flex gap-1 border-b border-gray-200">
         {([
           { id: 'profiles', label: 'Profiles', icon: <Users className="w-4 h-4" /> },
-          { id: 'sms', label: 'SMS', icon: <MessageSquare className="w-4 h-4" /> },
+          { id: 'messages', label: 'Message', icon: <MessageSquare className="w-4 h-4" /> },
         ] as const).map(t => (
           <button key={t.id} onClick={() => setTab(t.id)}
             className={`flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium border-b-2 transition-colors -mb-px ${tab === t.id ? 'border-nestalk-primary text-nestalk-primary' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>
@@ -733,7 +986,7 @@ export function BadDebt() {
       </div>
 
       {tab === 'profiles' && <ProfilesTab records={records} loading={loading} onRefresh={load} />}
-      {tab === 'sms' && <SmsTab records={records} />}
+      {tab === 'messages' && <MessageTab records={records} />}
     </div>
   )
 }

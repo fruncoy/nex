@@ -22,7 +22,6 @@ import { CreateProfile } from './pages/CreateProfile'
 
 import { GetMatch } from './pages/GetMatch'
 import NicheProgressTracking from './pages/NicheProgressTracking'
-import { Digest } from './pages/Digest'
 import VerifyCertificate from './pages/VerifyCertificate'
 
 import { StaffManagement } from './pages/StaffManagement'
@@ -55,17 +54,6 @@ function ProtectedLayout() {
 
   console.log('ProtectedLayout - user authenticated, showing layout with outlet')
   return <Layout />
-}
-
-function ProtectedDigest() {
-  const { user, loading } = useAuth()
-  if (loading) return (
-    <div className="min-h-screen bg-white flex items-center justify-center">
-      <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-[#AE491E]"></div>
-    </div>
-  )
-  if (!user) return <LoginForm />
-  return <Digest />
 }
 
 function MemberSubdomainRedirect() {
@@ -111,7 +99,6 @@ function AppRoutes() {
 
           <Route path="xtras" element={<Xtras />} />
         </Route>
-        <Route path="/digest" element={<ProtectedDigest />} />
         <Route path="/member" element={<MemberPortal />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
