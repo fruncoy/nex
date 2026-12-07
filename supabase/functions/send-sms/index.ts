@@ -38,7 +38,7 @@ serve(async (req) => {
       Deno.env.get('SUPABASE_ANON_KEY') ?? ''
     )
     
-    const { data: { user }, error: authError } = await supabaseAdminClient.auth.getUser(token)
+    const { data: { user }, error: authError } = await supabaseClient.auth.getUser(token)
     
     if (authError || !user) {
       return new Response(
