@@ -5,6 +5,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 const ALLOWED_ORIGINS = [
   'https://nestara.vercel.app',
   'https://app.nestara.co.ke',
+  'https://member.nestara.co.ke',
   'http://localhost:5173', // dev only - remove in production
 ]
 
