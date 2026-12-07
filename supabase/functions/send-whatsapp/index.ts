@@ -23,8 +23,15 @@ serve(async (req) => {
   const origin = req.headers.get('origin') || ''
   const corsHeaders = getCorsHeaders(origin)
 
+  // Always handle OPTIONS with proper CORS headers
   if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders })
+    return new Response('ok', { 
+      headers: {
+        'Access-Control-Allow-Origin': ALLOWED_ORIGINS.includes(origin) ? origin : 'https://nestara.vercel.app',
+        'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      } 
+    })
   }
 
   try {
