@@ -1,36 +1,16 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 
-// Allowed origins - restrict CORS to only your domains
-const ALLOWED_ORIGINS = [
-  'https://nestara.vercel.app',
-  'https://app.nestara.co.ke',
-  'https://member.nestara.co.ke',
-  'http://localhost:5173', // dev only - remove in production
-]
-
-const getCorsHeaders = (origin: string) => {
-  // Allow if origin is in whitelist, otherwise still return header with origin to validate properly
-  const isAllowed = ALLOWED_ORIGINS.includes(origin)
-  return {
-    'Access-Control-Allow-Origin': isAllowed ? origin : '',
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  }
-}
-
 serve(async (req) => {
-  const origin = req.headers.get('origin') || ''
-  const corsHeaders = getCorsHeaders(origin)
-
-  // Always handle OPTIONS with proper CORS headers
+  // Handle CORS preflight
   if (req.method === 'OPTIONS') {
-    return new Response('ok', { 
+    return new Response('ok', {
+      status: 200,
       headers: {
-        'Access-Control-Allow-Origin': ALLOWED_ORIGINS.includes(origin) ? origin : 'https://nestara.vercel.app',
-        'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      } 
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'authorization, content-type',
+      },
     })
   }
 
@@ -40,7 +20,13 @@ serve(async (req) => {
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
       return new Response(
         JSON.stringify({ success: false, error: 'Unauthorized' }),
-        { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 401 }
+        { 
+          headers: { 
+            'Access-Control-Allow-Origin': '*',
+            'Content-Type': 'application/json' 
+          }, 
+          status: 401 
+        }
       )
     }
 
@@ -57,7 +43,13 @@ serve(async (req) => {
     if (authError || !user) {
       return new Response(
         JSON.stringify({ success: false, error: 'Invalid or expired token' }),
-        { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 401 }
+        { 
+          headers: { 
+            'Access-Control-Allow-Origin': '*',
+            'Content-Type': 'application/json' 
+          }, 
+          status: 401 
+        }
       )
     }
 
