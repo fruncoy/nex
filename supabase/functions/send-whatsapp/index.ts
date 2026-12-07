@@ -9,11 +9,15 @@ const ALLOWED_ORIGINS = [
   'http://localhost:5173', // dev only - remove in production
 ]
 
-const getCorsHeaders = (origin: string) => ({
-  'Access-Control-Allow-Origin': origin,
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-})
+const getCorsHeaders = (origin: string) => {
+  // Allow if origin is in whitelist, otherwise still return header with origin to validate properly
+  const isAllowed = ALLOWED_ORIGINS.includes(origin)
+  return {
+    'Access-Control-Allow-Origin': isAllowed ? origin : '',
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  }
+}
 
 serve(async (req) => {
   const origin = req.headers.get('origin') || ''
