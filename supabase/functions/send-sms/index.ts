@@ -38,7 +38,7 @@ serve(async (req) => {
       Deno.env.get('SUPABASE_ANON_KEY') ?? ''
     )
     
-    const { data: { user }, error: authError } = await supabaseClient.auth.getUser(token)
+    const { data: { user }, error: authError } = await supabaseAdminClient.auth.getUser(token)
     
     if (authError || !user) {
       return new Response(
@@ -83,11 +83,6 @@ serve(async (req) => {
       )
     }
 
-    const supabaseClient = createClient(
-      Deno.env.get('SUPABASE_URL') ?? '',
-      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
-    )
-
     const apiKey = Deno.env.get('CELECOM_API_KEY')
     const partnerID = Deno.env.get('CELECOM_PARTNER_ID')
     const endpoint = 'https://isms.celcomafrica.com/api/services/sendsms/'
@@ -106,7 +101,7 @@ serve(async (req) => {
     }
 
     // Create SMS log entry first
-    const { data: logData, error: logError } = await supabaseClient
+    const { data: logData, error: logError } = await supabaseAdminClient
       .from('sms_logs')
       .insert({
         recipient_type: recipientType,
@@ -155,7 +150,7 @@ serve(async (req) => {
 
     if (!smsResult) {
       // Update log with error
-      await supabaseClient
+      await supabaseAdminClient
         .from('sms_logs')
         .update({
           status: 'failed',
@@ -178,7 +173,7 @@ serve(async (req) => {
     const isSuccess = smsResult['response-code'] === 200
 
     // Update SMS log with response
-    await supabaseClient
+    await supabaseAdminClient
       .from('sms_logs')
       .update({
         status: isSuccess ? 'sent' : 'failed',
